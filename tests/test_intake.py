@@ -535,5 +535,37 @@ class EmptySessionTest(IntakeApiTest):
         self.assertEqual(known["answers"][0]["body"], "only here")
 
 
+class IntakeSearchTest(IntakeApiTest):
+    def test_saved_answer_is_findable_via_search(self) -> None:
+        """An intake write updates the grimoire index, not only the markdown file."""
+
+        store = self.store()
+        self.assertEqual(store.search(), [])
+        self.assertFalse((self.data / "grimoire").exists())
+
+        status, saved = self.call(
+            "PUT",
+            "/api/intake/sess-1/q-name",
+            {"body": "zephyrintake"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([note.id for note in store.search("zephyrintake")], [saved["id"]])
+        self.assertEqual(store.get(saved["id"]).kind, "intake")
+
+        status, updated = self.call(
+            "PUT",
+            "/api/intake/sess-1/q-name",
+            {"base_version": saved["version"], "body": "quillintake"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["version"], 2)
+        self.assertEqual(store.search("zephyrintake"), [])
+        found = store.search("quillintake")
+        self.assertEqual([note.id for note in found], [saved["id"]])
+        self.assertEqual(found[0].version, 2)
+        self.assertEqual(found[0].author, "human")
+        self.assertEqual(found[0].category, "sess-1")
+
+
 if __name__ == "__main__":
     unittest.main()
