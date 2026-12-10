@@ -3,23 +3,21 @@
 from __future__ import annotations
 
 import json
-import threading
+import re
 import unittest
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
-from http.server import HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from core.plan_export import (
     TSV_COLUMNS,
+    register,
     recur_to_rrule,
     render_ics,
     render_json,
     render_tsv,
     schedule_plan,
 )
-from core.server import dispatch, make_handler
 from core.tasks import Store
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "plan-export"
@@ -468,41 +466,261 @@ class ExportDetailTests(unittest.TestCase):
         self.assertEqual(scheduled.result.overload_weeks[0].demand_hours, 48.0)
 
 
+class _Config:
+    """Request config. ``store`` is what ``plan_export.register`` reads."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+
+class _Request:
+    def __init__(self, method, path, query, headers, body, params, config):
+        self.method = method
+        self.path = path
+        self.query = query
+        self.headers = headers
+        self.body = body
+        self.params = params
+        self.config = config
+
+
+class _LookupError(Exception):
+    """Same fields ``wizardos.core.server.HTTPError`` carries out of ``lookup``."""
+
+    def __init__(self, status, headers=None):
+        super().__init__(status)
+        self.status = status
+        self.headers = dict(headers or {})
+
+
+class _RouterStub:
+    """``Router.add`` / ``lookup`` without ``wizardos.core.server``.
+
+    ``peon2/server`` is not merged onto this branch, so that router is not
+    importable here. This stub is the stand-in. Patterns must sit under
+    ``/api/``. ``{name}`` captures one whole segment (a suffix such as
+    ``{id}.json`` is rejected). First match wins. HEAD falls back to GET.
+    A fitting path with the wrong method is 405 and sets ``Allow``.
+    """
+
+    _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
+    _PARAM = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+    def __init__(self) -> None:
+        self.routes: list[tuple[str, str, tuple, object]] = []
+        self._keys: set[tuple[str, str]] = set()
+
+    def add(self, method, pattern, handler):
+        method = method.upper()
+        if method not in self._METHODS:
+            raise ValueError(f"unsupported method {method}")
+        if not isinstance(pattern, str) or not (
+            pattern.startswith("/api/") or pattern == "/api"
+        ):
+            raise ValueError(f"API patterns must be under /api/: {pattern!r}")
+        if len(pattern) > 1:
+            pattern = pattern.rstrip("/")
+        key = (method, pattern)
+        if key in self._keys:
+            raise ValueError(f"route already registered: {method} {pattern}")
+        compiled = []
+        for piece in pattern.split("/"):
+            if not piece:
+                continue
+            match = self._PARAM.fullmatch(piece)
+            if match:
+                compiled.append(("param", match.group(1)))
+            elif "{" in piece or "}" in piece:
+                raise ValueError(f"bad pattern: {pattern}")
+            else:
+                compiled.append(("lit", piece))
+        self._keys.add(key)
+        self.routes.append((method, pattern, tuple(compiled), handler))
+        return handler
+
+    def lookup(self, method, parts):
+        method = method.upper()
+        found = self._match(method, parts)
+        if found is None and method == "HEAD":
+            found = self._match("GET", parts)
+        if found is not None:
+            return found
+        allow = sorted(
+            {
+                route_method
+                for route_method, _pattern, compiled, _handler in self.routes
+                if _fits(compiled, parts)
+            }
+        )
+        if allow:
+            raise _LookupError(405, {"Allow": ", ".join(allow)})
+        raise _LookupError(404)
+
+
+    def _match(self, method, parts):
+        for route_method, _pattern, compiled, handler in self.routes:
+            if route_method != method or len(compiled) != len(parts):
+                continue
+            params = {}
+            matched = True
+            for got, (kind, value) in zip(parts, compiled):
+                if kind == "param":
+                    params[value] = got
+                elif got != value:
+                    matched = False
+                    break
+            if matched:
+                return handler, params
+        return None
+
+
+def _fits(compiled, parts) -> bool:
+    if len(compiled) != len(parts):
+        return False
+    for got, (kind, value) in zip(parts, compiled):
+        if kind == "lit" and got != value:
+            return False
+    return True
+
+
+def _load_router():
+    """The shared router when this tree can import it, otherwise the stub."""
+
+    try:
+        from wizardos.core.server import Router
+    except ImportError:
+        return _RouterStub, "_RouterStub"
+    return Router, "wizardos.core.server.Router"
+
+
+_Router, ROUTER_NAME = _load_router()
+
+
+def _encode(result) -> tuple[int, str, bytes, dict]:
+    """Bytes and ``content_type`` pass through, as ``encode_response`` does."""
+
+    if (
+        isinstance(result, tuple)
+        and len(result) == 2
+        and type(result[0]) is int
+    ):
+        status, payload = result
+        headers: dict = {}
+        content_type = None
+    elif hasattr(result, "status") and hasattr(result, "payload"):
+        status = result.status
+        payload = result.payload
+        headers = dict(getattr(result, "headers", None) or {})
+        content_type = getattr(result, "content_type", None)
+    else:
+        status, payload, headers, content_type = 200, result, {}, None
+    if payload is None:
+        body = b""
+        content_type = content_type or "application/octet-stream"
+    elif isinstance(payload, (dict, list)):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        content_type = content_type or "application/json; charset=utf-8"
+    elif isinstance(payload, str):
+        body = payload.encode("utf-8")
+        content_type = content_type or "text/plain; charset=utf-8"
+    elif isinstance(payload, bytes):
+        body = payload
+        content_type = content_type or "application/octet-stream"
+    else:
+        raise AssertionError(type(payload))
+    return status, content_type, body, headers
+
+
+def _invoke(router, method: str, target: str, config: _Config) -> dict[str, object]:
+    """Dispatch one target through ``router.lookup``.
+
+    ``lookup`` 404 and 405 stay the plan-export text responses (``not
+    found``, ``method not allowed`` with ``Allow``). The shared server
+    would encode its own ``HTTPError`` as JSON; these tests keep the
+    status, content type, and body the plan routes already had.
+    """
+
+    parsed = urlsplit(target)
+    parts: list[str] = []
+    if "\\" not in parsed.path and "\x00" not in parsed.path:
+        for raw in parsed.path.split("/"):
+            if not raw or raw == ".":
+                continue
+            decoded = unquote(raw)
+            if decoded in ("", "."):
+                continue
+            if decoded == ".." or "/" in decoded or "\\" in decoded or "\x00" in decoded:
+                parts = []
+                break
+            parts.append(decoded)
+    try:
+        handler, params = router.lookup(method, parts)
+    except Exception as exc:
+        status = getattr(exc, "status", None)
+        headers = getattr(exc, "headers", None) or {}
+        if status == 405:
+            return {
+                "status": 405,
+                "type": "text/plain; charset=utf-8",
+                "body": b"method not allowed\n",
+                "allow": headers.get("Allow"),
+            }
+        if status == 404:
+            return {
+                "status": 404,
+                "type": "text/plain; charset=utf-8",
+                "body": b"not found\n",
+                "allow": None,
+            }
+        raise
+    request = _Request(
+        method.upper(),
+        parsed.path,
+        parse_qs(parsed.query, keep_blank_values=True),
+        {},
+        b"",
+        params,
+        config,
+    )
+    status, content_type, body, headers = _encode(handler(request))
+    return {
+        "status": status,
+        "type": content_type,
+        "body": body,
+        "allow": headers.get("Allow"),
+    }
+
+
 class RouteTests(unittest.TestCase):
+    """Mounted with :func:`core.plan_export.register`.
+
+    ``ROUTER_NAME`` is ``wizardos.core.server.Router`` when that module
+    imports, and ``_RouterStub`` otherwise. This branch does not contain
+    ``peon2/server``, so the suite uses the stub.
+    """
+
     def setUp(self) -> None:
         self.store = build_kit_store()
-        self.httpd = HTTPServer(("127.0.0.1", 0), make_handler(self.store))
-        self.httpd.timeout = 5
-        host, port = self.httpd.server_address
-        self.base = f"http://{host}:{port}"
+        self.router = _Router()
+        register(self.router)
+        self.config = _Config(self.store)
 
     def tearDown(self) -> None:
-        self.httpd.server_close()
         self.store.close()
 
     def request(self, path: str, method: str = "GET") -> dict[str, object]:
-        box: dict[str, object] = {}
+        return _invoke(self.router, method, path, self.config)
 
-        def client() -> None:
-            req = urllib.request.Request(self.base + path, method=method)
-            try:
-                with urllib.request.urlopen(req, timeout=5) as response:
-                    box["status"] = response.status
-                    box["type"] = response.headers.get("Content-Type")
-                    box["body"] = response.read()
-                    box["allow"] = response.headers.get("Allow")
-            except urllib.error.HTTPError as exc:
-                box["status"] = exc.code
-                box["type"] = exc.headers.get("Content-Type")
-                box["body"] = exc.read()
-                box["allow"] = exc.headers.get("Allow")
-
-        thread = threading.Thread(target=client)
-        thread.start()
-        self.httpd.handle_request()
-        thread.join(timeout=5)
-        self.assertFalse(thread.is_alive(), path)
-        return box
+    def test_documents_which_router(self) -> None:
+        self.assertIn(ROUTER_NAME, {"wizardos.core.server.Router", "_RouterStub"})
+        self.assertIsInstance(self.router, _Router)
+        # Documented choice: this branch has no wizardos.core.server, so
+        # the suite mounts on _RouterStub (same add/lookup contract).
+        self.assertEqual(ROUTER_NAME, "_RouterStub")
+        mounted = [(method, pattern) for method, pattern, _compiled, _handler in self.router.routes]
+        self.assertEqual(mounted, [("GET", "/api/plan/{plan_file}")])
+        with self.assertRaises(ValueError):
+            register(self.router)
 
     def test_routes_match_fixtures(self) -> None:
         expected = {
@@ -552,10 +770,10 @@ class RouteTests(unittest.TestCase):
         self.assertIsInstance(result["body"], bytes)
         assert isinstance(result["body"], bytes)
         self.assertIn(b"bad request:", result["body"])
-        negative = dispatch(self.store, "GET", "/api/plan/kit-2026.json?hours_per_week=-1")
-        self.assertEqual(negative[0], 400)
-        stamp = dispatch(self.store, "GET", "/api/plan/kit-2026.ics?dtstamp=yesterday")
-        self.assertEqual(stamp[0], 400)
+        negative = self.request("/api/plan/kit-2026.json?hours_per_week=-1")
+        self.assertEqual(negative["status"], 400)
+        stamp = self.request("/api/plan/kit-2026.ics?dtstamp=yesterday")
+        self.assertEqual(stamp["status"], 400)
 
     def test_percent_encoded_plan_id(self) -> None:
         result = self.request(

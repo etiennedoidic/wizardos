@@ -11,8 +11,8 @@ non-empty id.
 Dates in the export are the planner's dates. ``task.start`` and
 ``task.end`` stored on a row are not the schedule. Intake, horizon,
 weekly capacity, and blocked dates are not columns in the store. Pass
-them to :func:`schedule_plan`. The HTTP route reads the same values from
-the query string (see ``core.server``).
+them to :func:`schedule_plan`. :func:`register` reads the same values
+from the query string.
 
 JSON
 ----
@@ -120,6 +120,41 @@ Recur text                       RRULE
 ``INTERVAL`` is omitted when it is 1. An unsupported ``recur`` is not
 scheduled, so it has no event. ``DTSTAMP`` defaults to the current UTC
 time when the caller does not inject one.
+
+HTTP
+----
+:func:`register` mounts the export on a router with
+``router.add(method, pattern, handler)``. It does not import
+``wizardos.core.server``. That router's ``{name}`` captures one whole
+path segment, so the three URLs share one pattern,
+``GET /api/plan/{plan_file}``. The segment is ``<id>.json``,
+``<id>.tsv``, or ``<id>.ics`` (lowercase). Any other segment is 404.
+
+The handler reads ``request.params``, ``request.query`` (values are
+lists, as from ``urllib.parse.parse_qs``), and ``request.config.store``
+(a :class:`core.tasks.Store`). It returns an object with ``status``,
+``payload``, ``headers``, and ``content_type``. When
+``wizardos.core.server.Response`` imports, that class is used so the
+server keeps the content type. Bytes are the renderer output, not a
+re-encoded JSON document.
+
+================  ============================================================
+Query             Meaning
+================  ============================================================
+``intake_date``   ``YYYY-MM-DD``. Default: the current UTC date.
+``horizon_end``   ``YYYY-MM-DD``. Default: the planner's anniversary horizon.
+``hours_per_week`` Weekly pool. Default: 40.
+``goal_rank``     Comma-separated goal ids, best first. Default: category
+                  sort order, then category id, then goal id.
+``blocked_dates`` Comma-separated ``YYYY-MM-DD`` days.
+``dtstamp``       ``YYYYMMDDTHHMMSSZ``, used only by ``.ics``. Default: now.
+================  ============================================================
+
+An unknown plan id is 404 ``unknown plan``. A bad parameter is 400
+``bad request: ...``. Both are ``text/plain; charset=utf-8``. Content
+types for the three formats are ``application/json``,
+``text/tab-separated-values``, and ``text/calendar``, each with
+``charset=utf-8``. A method other than GET is the router's 405.
 """
 
 from __future__ import annotations
@@ -131,7 +166,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from core.planner import PlanResult, _Recur, _parse_recur, plan
+from core.planner import PlanResult, PlannerError, _Recur, _parse_recur, plan
 from core.tasks import Store, Task
 
 # Importing the planner inserts the spell directory on sys.path.
@@ -700,13 +735,194 @@ def _take_octets(text: str, max_octets: int) -> tuple[str, str]:
     return text[:end], text[end:]
 
 
+# ``{plan_file}`` is one segment. The three formats are the suffix on that
+# segment; the router rejects a pattern such as ``{id}.json``.
+API_PREFIX = "/api/plan"
+ROUTES: tuple[tuple[str, str], ...] = (("GET", "/api/plan/{plan_file}"),)
+
+_CONTENT_TYPES = {
+    "json": "application/json; charset=utf-8",
+    "tsv": "text/tab-separated-values; charset=utf-8",
+    "ics": "text/calendar; charset=utf-8",
+}
+_DTSTAMP = re.compile(r"^\d{8}T\d{6}Z$")
+_TEXT = "text/plain; charset=utf-8"
+
+
+class ExportResponse:
+    """Same fields as ``wizardos.core.server.Response``.
+
+    Used when that class is not importable. :func:`register` returns the
+    server's ``Response`` when it is, so ``encode_response`` keeps
+    ``content_type`` and raw bytes.
+    """
+
+    def __init__(self, status=200, payload=None, headers=None, content_type=None):
+        self.status = status
+        self.payload = payload
+        self.headers = dict(headers or {})
+        self.content_type = content_type
+
+
+def register(router: Any) -> None:
+    """Mount ``GET /api/plan/<id>.json|.tsv|.ics`` on ``router``.
+
+    The only router method used is ``add(method, pattern, handler)``,
+    once per entry in :data:`ROUTES`. The handler's store is
+    ``request.config.store``.
+    """
+
+    for method, pattern in ROUTES:
+        router.add(method, pattern, _handle_plan)
+
+
+def _handle_plan(request: Any) -> Any:
+    split = _split_plan_file(str(request.params.get("plan_file", "")))
+    if split is None:
+        return _text(404, b"not found\n")
+    plan_id, extension = split
+    store = _store_from(request)
+    if store is None:
+        return _text(500, b"plan store is not configured\n")
+    try:
+        options = _options(_query_lists(getattr(request, "query", None) or {}))
+        scheduled = schedule_plan(store, plan_id, **options["schedule"])
+    except (PlannerError, PlanExportError, ValueError) as exc:
+        return _text(400, f"bad request: {exc}\n")
+    if scheduled is None:
+        return _text(404, b"unknown plan\n")
+    return _response(
+        200,
+        _render(scheduled, extension, options["dtstamp"]),
+        content_type=_CONTENT_TYPES[extension],
+    )
+
+
+def _split_plan_file(plan_file: str) -> tuple[str, str] | None:
+    if not plan_file or "/" in plan_file or "\\" in plan_file or "\x00" in plan_file:
+        return None
+    for extension in _CONTENT_TYPES:
+        suffix = "." + extension
+        if plan_file.endswith(suffix):
+            plan_id = plan_file[: -len(suffix)]
+            if plan_id:
+                return plan_id, extension
+            return None
+    return None
+
+
+def _store_from(request: Any) -> Store | None:
+    config = getattr(request, "config", None)
+    store = getattr(config, "store", None) if config is not None else None
+    if isinstance(store, Store):
+        return store
+    return None
+
+
+def _response(status: int, payload: Any, headers: Mapping[str, str] | None = None, *, content_type: str | None = None) -> Any:
+    try:
+        from wizardos.core.server import Response
+    except ImportError:
+        return ExportResponse(status, payload, headers, content_type)
+    return Response(status, payload, headers, content_type)
+
+
+def _text(status: int, message: str | bytes, headers: Mapping[str, str] | None = None) -> Any:
+    body = message if isinstance(message, bytes) else message.encode("utf-8")
+    return _response(status, body, headers, content_type=_TEXT)
+
+
+def _render(scheduled: ScheduledPlan, extension: str, dtstamp: datetime | None) -> bytes:
+    if extension == "json":
+        return render_json(scheduled)
+    if extension == "tsv":
+        return render_tsv(scheduled)
+    return render_ics(scheduled, dtstamp=dtstamp)
+
+
+def _query_lists(query: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Normalize ``parse_qs`` lists. A bare string is one value."""
+
+    normalized: dict[str, list[str]] = {}
+    for key, value in query.items():
+        if isinstance(value, str):
+            normalized[str(key)] = [value]
+        elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+            normalized[str(key)] = [str(item) for item in value]
+        else:
+            normalized[str(key)] = [str(value)]
+    return normalized
+
+
+def _options(query: Mapping[str, list[str]]) -> dict[str, Any]:
+    schedule: dict[str, Any] = {}
+    if "intake_date" in query:
+        schedule["intake_date"] = _one(query, "intake_date")
+    if "horizon_end" in query:
+        schedule["horizon_end"] = _one(query, "horizon_end")
+    if "hours_per_week" in query:
+        schedule["hours_per_week"] = _number(_one(query, "hours_per_week"))
+    if "goal_rank" in query:
+        schedule["goal_rank"] = _ints(_one(query, "goal_rank"), "goal_rank")
+    if "blocked_dates" in query:
+        schedule["blocked_dates"] = _dates(_one(query, "blocked_dates"))
+    dtstamp = None
+    if "dtstamp" in query:
+        dtstamp = _dtstamp(_one(query, "dtstamp"))
+    return {"schedule": schedule, "dtstamp": dtstamp}
+
+
+def _one(query: Mapping[str, list[str]], name: str) -> str:
+    values = query.get(name) or []
+    if not values or values[0] == "":
+        raise PlanExportError(f"{name} is empty")
+    return values[0]
+
+
+def _number(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise PlanExportError("hours_per_week must be a number") from exc
+    return number
+
+
+def _ints(value: str, label: str) -> list[int]:
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    parsed: list[int] = []
+    for part in parts:
+        digits = part[1:] if part.startswith("-") else part
+        if not digits.isdigit():
+            raise PlanExportError(f"{label} must be comma-separated integers")
+        parsed.append(int(part))
+    return parsed
+
+
+def _dates(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _dtstamp(value: str) -> datetime:
+    if _DTSTAMP.fullmatch(value) is None:
+        raise PlanExportError("dtstamp must be YYYYMMDDTHHMMSSZ")
+    try:
+        parsed = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
+    except ValueError as exc:
+        raise PlanExportError("dtstamp must be YYYYMMDDTHHMMSSZ") from exc
+    return parsed.replace(tzinfo=timezone.utc)
+
+
 __all__ = [
+    "API_PREFIX",
     "PRODID",
+    "ROUTES",
     "TSV_COLUMNS",
+    "ExportResponse",
     "PlanExportError",
     "ScheduledPlan",
     "TaskMeta",
     "recur_to_rrule",
+    "register",
     "render_ics",
     "render_json",
     "render_tsv",

@@ -51,8 +51,12 @@ Intake date, horizon, weekly hours, and blocked dates are query parameters
 (`intake_date`, `horizon_end`, `hours_per_week`, `blocked_dates`, plus
 `goal_rank` and `dtstamp`). They are not columns in the store. Defaults
 are the planner's: 40 hours per week, horizon ending the day before the
-intake date's anniversary, intake date today (UTC). `core.server` is the
-HTTP handler. `core.plan_export` holds the pure renderers.
+intake date's anniversary, intake date today (UTC).
+`plan_export.register(router)` mounts the routes with `router.add`. The
+router captures one path segment, so the pattern is
+`GET /api/plan/{plan_file}` and the segment is `<id>.json`, `<id>.tsv`,
+or `<id>.ics`. The handler reads `request.config.store`.
+`core.plan_export` holds the renderers.
 
 `.json` is the planner result: `rows`, `overload_weeks`, `unscheduled`.
 
