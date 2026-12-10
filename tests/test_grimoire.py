@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from wizardos.core.grimoire import (
     API_PREFIX,
     HEADER_BEGIN,
     HEADER_FIELDS,
+    ROUTES,
     ConflictError,
     ForbiddenError,
     Grimoire,
@@ -24,6 +26,7 @@ from wizardos.core.grimoire import (
     api_error,
     exception_http_status,
     parse_note,
+    register,
     serialize_note,
 )
 
@@ -593,6 +596,291 @@ class DataDirTest(unittest.TestCase):
             store = Grimoire()
         self.assertEqual(store.data_dir, (Path.home() / "wos" / "data").resolve())
         self.assertFalse(store.root.exists())
+
+
+class _Config:
+    """Stand-in for ``wizardos.core.server.ServerConfig`` (data_dir only)."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+
+
+class _Request:
+    """Stand-in for the server Request the router passes to a handler."""
+
+    def __init__(self, method, path, query, headers, body, params, config):
+        self.method = method
+        self.path = path
+        self.query = query
+        self.headers = headers
+        self.body = body
+        self.params = params
+        self.config = config
+
+    def json(self):
+        if not self.body:
+            raise ValueError("Expected a JSON body")
+        try:
+            return json.loads(self.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Invalid JSON") from exc
+
+
+class _FakeRouter:
+    """Minimal ``Router.add`` / lookup used by ``register(router)``.
+
+    Patterns must sit under ``/api/``. ``{name}`` captures one segment.
+    This is not a copy of ``wizardos.core.server``; that module is not on
+    this branch.
+    """
+
+    _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
+    _PARAM = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+    def __init__(self) -> None:
+        self.routes: list[tuple[str, str, tuple, object]] = []
+        self._keys: set[tuple[str, str]] = set()
+
+    def add(self, method, pattern, handler):
+        method = method.upper()
+        if method not in self._METHODS:
+            raise ValueError(f"unsupported method {method}")
+        if not isinstance(pattern, str) or not (
+            pattern.startswith("/api/") or pattern == "/api"
+        ):
+            raise ValueError(f"API patterns must be under /api/: {pattern!r}")
+        if len(pattern) > 1:
+            pattern = pattern.rstrip("/")
+        key = (method, pattern)
+        if key in self._keys:
+            raise ValueError(f"route already registered: {method} {pattern}")
+        compiled = []
+        for piece in pattern.split("/"):
+            if not piece:
+                continue
+            match = self._PARAM.fullmatch(piece)
+            if match:
+                compiled.append(("param", match.group(1)))
+            elif "{" in piece or "}" in piece:
+                raise ValueError(f"bad pattern: {pattern}")
+            else:
+                compiled.append(("lit", piece))
+        self._keys.add(key)
+        self.routes.append((method, pattern, tuple(compiled), handler))
+        return handler
+
+    def route(self, method, pattern):
+        def decorator(handler):
+            return self.add(method, pattern, handler)
+
+        return decorator
+
+    def dispatch(self, method, path, *, query=None, body=b"", config=None):
+        parts = [piece for piece in path.split("/") if piece]
+        handler, params = self._lookup(method.upper(), parts)
+        request = _Request(
+            method.upper(),
+            path,
+            query if query is not None else {},
+            {},
+            body if body is not None else b"",
+            params,
+            config,
+        )
+        result = handler(request)
+        if (
+            isinstance(result, tuple)
+            and len(result) == 2
+            and type(result[0]) is int
+        ):
+            return result
+        return 200, result
+
+    def _lookup(self, method, parts):
+        found = self._match(method, parts)
+        if found is None and method == "HEAD":
+            found = self._match("GET", parts)
+        if found is not None:
+            return found
+        allow = [
+            route_method
+            for route_method, _pattern, compiled, _handler in self.routes
+            if _fits(compiled, parts)
+        ]
+        if allow:
+            raise AssertionError(f"method not allowed: {method} {parts}")
+        raise AssertionError(f"no route for {method} {parts}")
+
+    def _match(self, method, parts):
+        for route_method, _pattern, compiled, handler in self.routes:
+            if route_method != method or len(compiled) != len(parts):
+                continue
+            params = {}
+            matched = True
+            for got, (kind, value) in zip(parts, compiled):
+                if kind == "param":
+                    params[value] = got
+                elif got != value:
+                    matched = False
+                    break
+            if matched:
+                return handler, params
+        return None
+
+
+def _fits(compiled, parts) -> bool:
+    if len(compiled) != len(parts):
+        return False
+    for got, (kind, value) in zip(parts, compiled):
+        if kind == "lit" and got != value:
+            return False
+    return True
+
+
+class RegisterRouterTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.data = Path(self._tmp.name)
+        self.router = _FakeRouter()
+        register(self.router)
+        self.config = _Config(self.data)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def call(self, method, path, body=None, query=None):
+        raw = b"" if body is None else json.dumps(body).encode("utf-8")
+        return self.router.dispatch(
+            method,
+            path,
+            query=query,
+            body=raw,
+            config=self.config,
+        )
+
+    def test_register_mounts_routes(self) -> None:
+        mounted = [(method, pattern) for method, pattern, _compiled, _handler in self.router.routes]
+        self.assertEqual(mounted, [(method, pattern) for method, pattern, _name in ROUTES])
+        self.assertTrue(all(pattern.startswith(API_PREFIX) for _method, pattern in mounted))
+        with self.assertRaises(ValueError):
+            register(self.router)
+
+    def test_create_get_list_update_through_router(self) -> None:
+        status, created = self.call(
+            "POST",
+            "/api/grimoire",
+            {
+                "body": "Hello",
+                "author": "human",
+                "category": "lore",
+                "kind": "note",
+                "id": "spell-1",
+                "links": ["other"],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(created["id"], "spell-1")
+        self.assertEqual(created["version"], 1)
+        self.assertEqual(created["author"], "human")
+        self.assertEqual(created["body"], "Hello")
+        self.assertTrue((self.data / "grimoire" / "spell-1.md").is_file())
+
+        status, fetched = self.call("GET", "/api/grimoire/spell-1")
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched, created)
+
+        self.call(
+            "POST",
+            "/api/grimoire",
+            {"body": "draft", "author": "agent", "model": "grok", "id": "spell-2"},
+        )
+        status, listed = self.call("GET", "/api/grimoire")
+        self.assertEqual(status, 200)
+        self.assertEqual([note["id"] for note in listed], ["spell-1", "spell-2"])
+
+        status, agents = self.call(
+            "GET",
+            "/api/grimoire",
+            query={"author": ["agent"], "kind": [""]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([note["id"] for note in agents], ["spell-2"])
+
+        status, updated = self.call(
+            "PUT",
+            "/api/grimoire/spell-1",
+            {"base_version": 1, "author": "human", "body": "Hello world"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["version"], 2)
+        self.assertEqual(updated["body"], "Hello world")
+        self.assertEqual(updated["author"], "human")
+        self.assertEqual(updated["links"], ["other"])
+
+        with self.assertRaises(AssertionError):
+            self.call("GET", "/api/grimoire/spell-1/extra")
+
+    def test_conflict_is_409_and_forbidden_is_403(self) -> None:
+        self.call(
+            "POST",
+            "/api/grimoire",
+            {"body": "mine", "author": "human", "id": "human-note"},
+        )
+        status, conflict = self.call(
+            "POST",
+            "/api/grimoire",
+            {"body": "other", "author": "agent", "id": "human-note"},
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(conflict["error"], "ConflictError")
+        self.assertEqual(conflict["status"], 409)
+
+        self.call(
+            "PUT",
+            "/api/grimoire/human-note",
+            {"base_version": 1, "author": "human", "body": "edited"},
+        )
+        status, stale = self.call(
+            "PUT",
+            "/api/grimoire/human-note",
+            {"base_version": 1, "author": "human", "body": "stale"},
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(stale["error"], "ConflictError")
+        self.assertEqual(stale["base_version"], 1)
+        self.assertEqual(stale["version"], 2)
+        status, current = self.call("GET", "/api/grimoire/human-note")
+        self.assertEqual(current["body"], "edited")
+        self.assertEqual(current["version"], 2)
+
+        status, forbidden = self.call(
+            "PUT",
+            "/api/grimoire/human-note",
+            {"base_version": 2, "author": "agent", "body": "hijack"},
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(forbidden["error"], "ForbiddenError")
+        self.assertEqual(forbidden["status"], 403)
+        self.assertEqual(forbidden["id"], "human-note")
+        status, after = self.call("GET", "/api/grimoire/human-note")
+        self.assertEqual(after["body"], "edited")
+        self.assertEqual(after["version"], 2)
+
+        status, missing = self.call("GET", "/api/grimoire/missing-note")
+        self.assertEqual(status, 404)
+        self.assertEqual(missing["error"], "NotFoundError")
+
+        status, bad = self.call("POST", "/api/grimoire", ["not", "an", "object"])
+        self.assertEqual(status, 400)
+        self.assertEqual(bad["error"], "ValidationError")
+
+        with self.assertRaises(ValueError):
+            self.router.dispatch(
+                "POST",
+                "/api/grimoire",
+                body=b"{",
+                config=self.config,
+            )
 
 
 if __name__ == "__main__":

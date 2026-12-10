@@ -1,5 +1,5 @@
-"""WizardOS core libraries.
+"""Core services.
 
-The note store is :mod:`wizardos.core.grimoire`. An HTTP server can mount it
-under ``/api/grimoire``; this package does not import that server.
+The HTTP server is ``wizardos.core.server``. Grimoire, Seance, and Horlogium
+plug in later by defining ``register(router)`` in their own modules.
 """

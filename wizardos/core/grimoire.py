@@ -69,9 +69,16 @@ cannot both observe the same version and both succeed.
 Mounting on the HTTP server
 ---------------------------
 This module does not import :mod:`http.server` or ``wizardos.core.server``.
-That server can call :class:`Grimoire` and map failures with :func:`api_error`
-(or :func:`exception_http_status`). Suggested routes, all under
-:data:`API_PREFIX` (``/api/grimoire``), JSON in and out:
+That server loads this module and calls :func:`register`, which mounts
+:data:`ROUTES` with ``router.add(method, pattern, handler)``. Patterns are
+absolute and sit under ``/api/``. ``{id}`` captures one path segment.
+
+A handler receives the request (``params``, ``query`` values as lists,
+``json()``, ``config.data_dir``) and returns a dict or list (the server
+sends that as JSON, status 200) or a ``(status, payload)`` pair. Failures
+return :func:`api_error`: :class:`ConflictError` is HTTP 409 and
+:class:`ForbiddenError` is HTTP 403. Routes, all under :data:`API_PREFIX`
+(``/api/grimoire``):
 
 * ``POST /api/grimoire`` → :meth:`Grimoire.create`
   body: ``body``, ``author``, optional ``model``, ``category``, ``kind``,
@@ -241,6 +248,114 @@ def api_error(exc: BaseException) -> tuple[int, dict[str, Any]]:
     """
 
     return exception_http_status(exc), error_body(exc)
+
+
+def register(router: Any) -> None:
+    """Mount the grimoire API on ``router`` under ``/api/grimoire``.
+
+    ``wizardos.core.server`` calls this when it loads the module as a plugin.
+    The only router method used is ``add(method, pattern, handler)``, once
+    per entry in :data:`ROUTES`. Handlers return a note dict, a list of note
+    dicts, or :func:`api_error` ``(status, payload)``. Notes are stored under
+    ``request.config.data_dir`` (otherwise :func:`default_data_dir`).
+    """
+
+    handlers = {
+        "create": _handle_create,
+        "list": _handle_list,
+        "get": _handle_get,
+        "update": _handle_update,
+    }
+    for method, pattern, name in ROUTES:
+        router.add(method, pattern, handlers[name])
+
+
+def _handle_create(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+    try:
+        data = _json_object(request)
+        kwargs: dict[str, Any] = {}
+        for field in ("model", "category", "kind", "links", "derived_from"):
+            if field in data:
+                kwargs[field] = data[field]
+        if "id" in data:
+            kwargs["note_id"] = data["id"]
+        note = _store(request).create(
+            _required(data, "body"),
+            author=_required(data, "author"),
+            **kwargs,
+        )
+        return note.to_dict()
+    except GrimoireError as exc:
+        return api_error(exc)
+
+
+def _handle_list(request: Any) -> list[dict[str, Any]] | tuple[int, dict[str, Any]]:
+    try:
+        notes = _store(request).list(
+            author=_query_first(request, "author"),
+            category=_query_first(request, "category"),
+            kind=_query_first(request, "kind"),
+        )
+        return [note.to_dict() for note in notes]
+    except GrimoireError as exc:
+        return api_error(exc)
+
+
+def _handle_get(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+    try:
+        return _store(request).get(request.params["id"]).to_dict()
+    except GrimoireError as exc:
+        return api_error(exc)
+
+
+def _handle_update(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+    try:
+        data = _json_object(request)
+        kwargs: dict[str, Any] = {}
+        for field in ("model", "category", "kind", "links", "derived_from"):
+            if field in data:
+                kwargs[field] = data[field]
+        note = _store(request).update(
+            request.params["id"],
+            _required(data, "base_version"),
+            author=_required(data, "author"),
+            body=_required(data, "body"),
+            **kwargs,
+        )
+        return note.to_dict()
+    except GrimoireError as exc:
+        return api_error(exc)
+
+
+def _store(request: Any) -> Grimoire:
+    config = getattr(request, "config", None)
+    data_dir = getattr(config, "data_dir", None) if config is not None else None
+    if data_dir is None:
+        return Grimoire()
+    return Grimoire(data_dir)
+
+
+def _json_object(request: Any) -> dict[str, Any]:
+    data = request.json()
+    if not isinstance(data, dict):
+        raise ValidationError("JSON body must be an object")
+    return data
+
+
+def _required(payload: Mapping[str, Any], field: str) -> Any:
+    if field not in payload:
+        raise ValidationError(f"missing {field}")
+    return payload[field]
+
+
+def _query_first(request: Any, name: str) -> Any:
+    """First ``parse_qs`` value for ``name``. Missing or empty means no filter."""
+
+    query = getattr(request, "query", None) or {}
+    values = query.get(name)
+    if isinstance(values, str) or not isinstance(values, Sequence) or len(values) == 0:
+        return None
+    return values[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -804,5 +919,6 @@ __all__ = [
     "error_body",
     "exception_http_status",
     "parse_note",
+    "register",
     "serialize_note",
 ]
