@@ -1,0 +1,1169 @@
+"""Deterministic yearly planner.
+
+Schedules tasks into calendar days from an intake date through a horizon.
+Python 3.12 standard library only. No network and no model. Missing
+estimates are filled by ``estimate_task_duration`` with the Seance hook
+left off. This module does not write the task store.
+
+Days and minutes
+----------------
+A day is an 8-hour work day, the same convention as the estimate spell
+(``HOURS_PER_DAY``). Weekly capacity is a pool of minutes. Planning and
+work take from that pool, at most 8 hours on any one calendar day, and
+never raise a week's demand above its capacity. Sprints are calendar
+blocks: they may push a week over capacity, which is reported.
+
+Phases, in order
+----------------
+1. Fixed commitments are removed from capacity. They are inputs, not tasks.
+2. Recurring occurrences are reserved next and can exceed capacity.
+3. Planning tasks take the earliest remaining capacity.
+4. Sprints are placed on the calendar.
+5. Work tasks take whatever capacity remains.
+
+No row starts before the intake date. ``habit-reserved`` tasks are not
+scheduled. Task ``status`` is ignored; a done or dropped task is still
+placed unless its type is ``habit-reserved``.
+
+Recur text
+----------
+``recur`` is read only on ``recurring`` tasks. Matching is case-insensitive
+and ignores extra internal space. A trailing period is ignored.
+
+===============================  ============================================
+Text                             Occurrences
+===============================  ============================================
+``daily``                        Every calendar day from the intake date.
+``weekdays``                     Monday through Friday.
+``mon-fri`` / ``monday-friday``  Same as ``weekdays``.
+``weekly``                       Every 7 days, anchored on the intake date.
+``weekly on <weekday>``          That weekday, first on or after intake.
+``biweekly``                     Every 14 days, anchored on the intake date.
+``biweekly on <weekday>``        That weekday, then every 14 days.
+``every <N> days``               Every N days from the intake date. N ≥ 1.
+``every <N> weeks``              Every N weeks from the intake date.
+``every <N> weeks on <weekday>`` That weekday, then every N weeks.
+``monthly``                      The intake day-of-month, clamped.
+``monthly on day <D>``           Day D (1–31) of each month, clamped.
+``every <N> months``             Every N months, intake day-of-month.
+``every <N> months on day <D>``  Every N months on day D, clamped.
+===============================  ============================================
+
+Weekday names are ``monday`` … ``sunday`` or ``mon`` … ``sun``. A day that
+does not exist (31 in February) clamps to the month's last day. Singular
+and plural units both work (``day`` / ``days``, ``week`` / ``weeks``,
+``month`` / ``months``). Anything else is unsupported: the task is not
+scheduled and the reason is ``unsupported recur: …``.
+
+An occurrence that lands on a blocked date is omitted. It is not moved and
+it does not consume capacity.
+
+Planning and sprints
+--------------------
+A planning task gates a sprint when, inside the task set being scheduled,
+either:
+
+* the sprint's ``parent_id`` is that planning task (the planning task is
+  the sprint's parent), or
+* the planning task's ``parent_id`` is the sprint (the planning task is a
+  subtask of the sprint).
+
+Every linked planning task is scheduled in the planning phase. The sprint's
+first occupied day is strictly after the latest of those end dates. If a
+linked planning task is not scheduled, the sprint is not scheduled either.
+Work tasks are not gated by a parent. ``recur`` on a non-recurring task is
+ignored. A goal's ``target_date`` is not a deadline; pass deadlines in
+explicitly.
+
+Sprint calendar
+---------------
+``sprint_days`` is the number of occupied days. Blocked dates inside the
+span are skipped: they do not count toward ``sprint_days`` and are not
+occupied. ``start`` is the first occupied day and ``end`` is the last, so a
+holiday can sit between them. At most two sprints may occupy the same date.
+Hour demand is ``est_minutes`` when that is set, otherwise
+``sprint_days * 8`` hours, spread evenly across the occupied days (extra
+minutes go to the earlier days). That demand counts even when it exceeds
+the day cap or the weekly pool.
+
+Priority
+--------
+Sprints, and separately planning and work, are ordered by goal rank, then
+by deadline (earlier first; a missing deadline sorts last), then by task
+id ascending. ``goal_rank`` is a sequence of goal ids, best first. A goal
+that is not listed sorts after every listed goal. The same input always
+produces the same output; shuffling the task list does not change the
+result.
+
+Deadlines do not block placement. A row whose end date is after its
+deadline has the note ``missed deadline``.
+
+Capacity inputs
+---------------
+``hours_per_week`` is the pool for every ISO week, including a week the
+horizon only partly covers. It is not prorated.
+
+A fixed commitment has ``hours`` and either ``date`` (``YYYY-MM-DD``) or
+``week`` (``YYYY-Www``). A date commitment charges that day and its ISO
+week when the date is inside the horizon. A week commitment charges the
+whole ISO week when that week overlaps the horizon. Commitments outside
+the horizon are ignored. A commitment on a blocked date still counts as
+demand. An optional ``label`` is ignored.
+
+Blocked dates are closed to planning, work, recurring occurrences, and
+sprint occupancy.
+
+Output
+------
+``PlanResult.to_dict()`` / ``to_json()``:
+
+* ``rows``: ``task_id``, ``title``, ``type``, ``start``, ``end``, ``hours``,
+  ``notes``. One row per scheduled task. Recurring tasks get one row per
+  occurrence (``start`` equals ``end``). ``hours`` is allocated hours.
+  ``notes`` is ``missed deadline`` or ``""``.
+* ``overload_weeks``: ISO weeks where demand hours are strictly greater
+  than capacity hours. Each entry is ``iso_week`` (``YYYY-Www``, ISO year),
+  ``demand_hours``, and ``capacity_hours``.
+* ``unscheduled``: ``task_id``, ``title``, ``type``, ``reason``.
+
+The default horizon ends the day before the intake date's anniversary.
+February 29 clamps the anniversary to February 28.
+
+CLI
+---
+``python -m core.planner INPUT.json`` reads a JSON object and prints the
+result. ``-o PATH`` writes that file instead of stdout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_EVEN
+from pathlib import Path
+from typing import Any
+
+from core.tasks import TASK_TYPES, Store
+
+_SPELL_DIR = Path(__file__).resolve().parents[1] / "spells" / "estimate-task-duration"
+_SPELL_PATH = str(_SPELL_DIR)
+if _SPELL_PATH not in sys.path:
+    sys.path.insert(0, _SPELL_PATH)
+
+from estimate_task_duration import HOURS_PER_DAY, estimate_task_duration  # noqa: E402
+
+DAILY_MINUTES = HOURS_PER_DAY * 60
+MAX_CONCURRENT_SPRINTS = 2
+SPRINT_DAYS_MIN = 1
+SPRINT_DAYS_MAX = 33
+
+_KNOWN_TYPES = frozenset(TASK_TYPES)
+_TYPE_ORDER = {"recurring": 0, "planning": 1, "sprint": 2, "work": 3}
+
+_WEEKDAYS = {
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
+_ISO_WEEK = re.compile(r"^(\d{4})-W(\d{2})$", re.IGNORECASE)
+_RECUR_EVERY_DAYS = re.compile(r"^every (\d+) days?$")
+_RECUR_EVERY_WEEKS = re.compile(r"^every (\d+) weeks?(?: on ([a-z]+))?$")
+_RECUR_WEEKLY_ON = re.compile(r"^weekly on ([a-z]+)$")
+_RECUR_BIWEEKLY_ON = re.compile(r"^biweekly on ([a-z]+)$")
+_RECUR_MONTHLY_ON = re.compile(r"^monthly on day (\d+)$")
+_RECUR_EVERY_MONTHS = re.compile(r"^every (\d+) months?(?: on day (\d+))?$")
+
+
+class PlannerError(ValueError):
+    """The plan input itself is invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledRow:
+    """One placed task, or one occurrence of a recurring task."""
+
+    task_id: int
+    title: str
+    type: str
+    start: str
+    end: str
+    hours: float
+    notes: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "title": self.title,
+            "type": self.type,
+            "start": self.start,
+            "end": self.end,
+            "hours": self.hours,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OverloadWeek:
+    """An ISO week whose scheduled demand exceeds its capacity."""
+
+    iso_week: str
+    demand_hours: float
+    capacity_hours: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "iso_week": self.iso_week,
+            "demand_hours": self.demand_hours,
+            "capacity_hours": self.capacity_hours,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UnscheduledTask:
+    """A task the planner did not place, with the reason."""
+
+    task_id: int
+    title: str
+    type: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "title": self.title,
+            "type": self.type,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PlanResult:
+    """JSON-serializable schedule."""
+
+    rows: tuple[ScheduledRow, ...]
+    overload_weeks: tuple[OverloadWeek, ...]
+    unscheduled: tuple[UnscheduledTask, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rows": [row.to_dict() for row in self.rows],
+            "overload_weeks": [row.to_dict() for row in self.overload_weeks],
+            "unscheduled": [row.to_dict() for row in self.unscheduled],
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent) + "\n"
+
+
+@dataclass(frozen=True, slots=True)
+class _Recur:
+    """A supported recurrence rule. ``weekday`` and ``month_day`` are optional."""
+
+    kind: str
+    interval: int = 1
+    weekday: int | None = None
+    month_day: int | None = None
+
+
+@dataclass(slots=True)
+class _Task:
+    id: int
+    title: str
+    type: str
+    goal_id: int | None
+    parent_id: int | None
+    est_minutes: int | None
+    est_source: str | None
+    sprint_days: int | None
+    recur: str | None
+    deadline: date | None
+
+
+def plan(
+    tasks: Store | Sequence[Any],
+    *,
+    intake_date: date | str,
+    goal_rank: Sequence[int] = (),
+    hours_per_week: float | int = 40,
+    fixed_commitments: Sequence[Mapping[str, Any]] | None = None,
+    blocked_dates: Sequence[date | str] | None = None,
+    deadlines: Mapping[Any, date | str] | None = None,
+    horizon_end: date | str | None = None,
+    past_durations: str | None = None,
+) -> PlanResult:
+    """Schedule ``tasks`` and return dated rows, overload weeks, and leftovers.
+
+    ``tasks`` is a :class:`core.tasks.Store`, or a sequence of task dicts or
+    objects with the task fields. The store is only read. Task objects and
+    dicts are not modified.
+
+    ``goal_rank`` is goal ids, best first. ``deadlines`` maps a task id to a
+    ``YYYY-MM-DD`` date and overrides a ``deadline`` field on the task.
+    ``past_durations`` is note text for the estimate spell, used only when a
+    task is missing ``est_minutes`` or a sprint is missing ``sprint_days``.
+    """
+
+    intake = _parse_date(intake_date, "intake_date")
+    horizon = (
+        _parse_date(horizon_end, "horizon_end")
+        if horizon_end is not None
+        else _default_horizon(intake)
+    )
+    if horizon < intake:
+        raise PlannerError("horizon_end is before intake_date")
+    capacity = _hours_to_minutes(hours_per_week, "hours_per_week")
+    rank = _parse_goal_rank(goal_rank)
+    blocked = {_parse_date(value, "blocked date") for value in (blocked_dates or ())}
+    commitments = _parse_commitments(fixed_commitments or ())
+    normalized = _normalize_tasks(tasks)
+    deadline_map = _parse_deadlines(deadlines, {task.id for task in normalized})
+    for task in normalized:
+        if task.id in deadline_map:
+            task.deadline = deadline_map[task.id]
+    scheduler = _Scheduler(
+        tasks=normalized,
+        intake=intake,
+        horizon=horizon,
+        capacity_minutes=capacity,
+        blocked=blocked,
+        commitments=commitments,
+        rank_index=rank,
+        past_durations=past_durations,
+    )
+    return scheduler.run()
+
+
+def plan_payload(payload: Mapping[str, Any]) -> PlanResult:
+    """Schedule the JSON object shape described in the module docstring."""
+
+    if not isinstance(payload, Mapping):
+        raise PlannerError("plan input must be a JSON object")
+    if "intake_date" not in payload:
+        raise PlannerError("intake_date is required")
+    if "tasks" not in payload:
+        raise PlannerError("tasks is required")
+    capacity = payload.get("capacity") or {}
+    if not isinstance(capacity, Mapping):
+        raise PlannerError("capacity must be an object")
+    hours = capacity.get("hours_per_week", payload.get("hours_per_week", 40))
+    fixed = capacity.get("fixed_commitments", payload.get("fixed_commitments", []))
+    blocked = capacity.get("blocked_dates", payload.get("blocked_dates", []))
+    if fixed is None:
+        fixed = []
+    if blocked is None:
+        blocked = []
+    return plan(
+        payload["tasks"],
+        intake_date=payload["intake_date"],
+        goal_rank=payload.get("goal_rank") or (),
+        hours_per_week=hours,
+        fixed_commitments=fixed,
+        blocked_dates=blocked,
+        deadlines=payload.get("deadlines"),
+        horizon_end=payload.get("horizon_end"),
+        past_durations=payload.get("past_durations"),
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry. Prints one JSON plan. Exit 0, 1 on input errors, 2 on usage."""
+
+    parser = build_parser()
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return int(code)
+    try:
+        payload = json.loads(args.input.read_text(encoding="utf-8"))
+        result = plan_payload(payload)
+        text = result.to_json()
+    except PlannerError as exc:
+        print(f"planner: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        print(f"planner: {exc}", file=sys.stderr)
+        return 1
+    if args.output is None:
+        sys.stdout.write(text)
+    else:
+        try:
+            args.output.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            print(f"planner: {exc}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m core.planner",
+        description=(
+            "Schedule tasks from a JSON file into dated rows, overload weeks, "
+            "and unscheduled tasks."
+        ),
+    )
+    parser.add_argument("input", type=Path, help="JSON plan input")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="write JSON here instead of stdout",
+    )
+    return parser
+
+
+@dataclass(frozen=True, slots=True)
+class _Commitment:
+    minutes: int
+    day: date | None = None
+    week: tuple[int, int] | None = None
+
+
+class _Scheduler:
+    def __init__(
+        self,
+        *,
+        tasks: list[_Task],
+        intake: date,
+        horizon: date,
+        capacity_minutes: int,
+        blocked: set[date],
+        commitments: tuple[_Commitment, ...],
+        rank_index: dict[int, int],
+        past_durations: str | None,
+    ) -> None:
+        self.tasks = tasks
+        self.intake = intake
+        self.horizon = horizon
+        self.capacity_minutes = capacity_minutes
+        self.blocked = blocked
+        self.commitments = commitments
+        self.rank_index = rank_index
+        self.past_durations = past_durations
+        self.by_id = {task.id: task for task in tasks}
+        self.week_demand: dict[tuple[int, int], int] = {}
+        self.day_load: dict[date, int] = {}
+        self.overlap: dict[date, int] = {}
+        self.rows: list[ScheduledRow] = []
+        self.unscheduled: list[UnscheduledTask] = []
+        self.scheduled_end: dict[int, date] = {}
+
+    def run(self) -> PlanResult:
+        self._apply_commitments()
+        recurring, planning, sprints, work = self._prepare()
+        self._reserve_recurring(recurring)
+        self._schedule_flexible(planning)
+        self._schedule_sprints(sprints)
+        self._schedule_flexible(work)
+        return self._result()
+
+    def _prepare(self) -> tuple[list[_Task], list[_Task], list[_Task], list[_Task]]:
+        recurring: list[_Task] = []
+        planning: list[_Task] = []
+        sprints: list[_Task] = []
+        work: list[_Task] = []
+        for task in self.tasks:
+            if task.type == "habit-reserved":
+                self._skip(task, "out of scope")
+                continue
+            if task.type not in _KNOWN_TYPES:
+                self._skip(task, "unknown task type")
+                continue
+            self._fill_estimate(task)
+            if task.type == "recurring":
+                recurring.append(task)
+            elif task.type == "planning":
+                planning.append(task)
+            elif task.type == "sprint":
+                sprints.append(task)
+            else:
+                work.append(task)
+        recurring.sort(key=lambda task: task.id)
+        for group in (planning, sprints, work):
+            group.sort(key=self._priority_key)
+        return recurring, planning, sprints, work
+
+    def _fill_estimate(self, task: _Task) -> None:
+        # An explicit sprint length with no minutes is 8 hours per sprint day.
+        # The spell's 14-day default must not replace that length.
+        if (
+            task.type == "sprint"
+            and task.sprint_days is not None
+            and task.est_minutes is None
+        ):
+            task.est_minutes = task.sprint_days * DAILY_MINUTES
+            if task.est_source is None:
+                task.est_source = "sprint_days"
+            return
+        needs_days = task.type == "sprint" and task.sprint_days is None
+        if needs_days and task.est_minutes is not None:
+            derived = _days_from_minutes(task.est_minutes)
+            if derived is not None:
+                task.sprint_days = derived
+                needs_days = False
+        needs_minutes = task.est_minutes is None
+        if not needs_minutes and not needs_days:
+            return
+        estimate = estimate_task_duration(task.title, task.type, self.past_durations)
+        if needs_minutes:
+            task.est_minutes = estimate.est_minutes
+            task.est_source = estimate.est_source
+        if task.type == "sprint" and task.sprint_days is None:
+            if estimate.sprint_days is not None:
+                task.sprint_days = estimate.sprint_days
+            elif task.est_minutes is not None:
+                task.sprint_days = _days_from_minutes(task.est_minutes)
+
+    def _reserve_recurring(self, tasks: list[_Task]) -> None:
+        for task in tasks:
+            rule = _parse_recur(task.recur)
+            if task.recur is None or not task.recur.strip():
+                self._skip(task, "missing recur")
+                continue
+            if rule is None:
+                shown = " ".join(task.recur.strip().split())
+                self._skip(task, f"unsupported recur: {shown}")
+                continue
+            if task.est_minutes is None:
+                self._skip(task, "no estimate")
+                continue
+            placed = False
+            for day in _occurrences(rule, self.intake, self.horizon):
+                if day in self.blocked:
+                    continue
+                placed = True
+                self._add_demand(day, task.est_minutes)
+                self._add_row(task, day, day, task.est_minutes)
+            if not placed:
+                self._skip(task, "no occurrence in horizon")
+
+    def _schedule_flexible(self, tasks: list[_Task]) -> None:
+        for task in tasks:
+            if task.est_minutes is None:
+                self._skip(task, "no estimate")
+                continue
+            chunks = self._pour(task.est_minutes, self.intake)
+            if chunks is None:
+                self._skip(task, "insufficient capacity before horizon")
+                continue
+            for day, minutes in chunks:
+                self._add_demand(day, minutes)
+            start, end, total = _span(chunks)
+            self._add_row(task, start, end, total)
+
+    def _schedule_sprints(self, tasks: list[_Task]) -> None:
+        for task in tasks:
+            if task.sprint_days is None:
+                self._skip(task, "no sprint length")
+                continue
+            if not SPRINT_DAYS_MIN <= task.sprint_days <= SPRINT_DAYS_MAX:
+                self._skip(task, "sprint_days out of range")
+                continue
+            predecessors = self._planning_predecessors(task)
+            missing = [item.id for item in predecessors if item.id not in self.scheduled_end]
+            if missing:
+                self._skip(task, _missing_planning_reason(missing))
+                continue
+            earliest = self.intake
+            for item in predecessors:
+                end = self.scheduled_end[item.id]
+                nxt = end + timedelta(days=1)
+                if nxt > earliest:
+                    earliest = nxt
+            window = self._sprint_window(earliest, task.sprint_days)
+            if window is None:
+                self._skip(task, "no feasible window before horizon")
+                continue
+            total = (
+                task.est_minutes
+                if task.est_minutes is not None
+                else task.sprint_days * DAILY_MINUTES
+            )
+            shares = _spread(total, len(window))
+            for day, minutes in zip(window, shares, strict=True):
+                self._add_demand(day, minutes)
+                self.overlap[day] = self.overlap.get(day, 0) + 1
+            self._add_row(task, window[0], window[-1], total)
+
+    def _sprint_window(self, earliest: date, sprint_days: int) -> list[date] | None:
+        cursor = earliest if earliest > self.intake else self.intake
+        while cursor <= self.horizon:
+            window = self._occupy(cursor, sprint_days)
+            if window is None:
+                if cursor not in self.blocked:
+                    return None
+                cursor += timedelta(days=1)
+                continue
+            if all(self.overlap.get(day, 0) < MAX_CONCURRENT_SPRINTS for day in window):
+                return window
+            cursor += timedelta(days=1)
+        return None
+
+    def _occupy(self, start: date, sprint_days: int) -> list[date] | None:
+        if start < self.intake or start > self.horizon or start in self.blocked:
+            return None
+        days: list[date] = []
+        cursor = start
+        while len(days) < sprint_days:
+            if cursor > self.horizon:
+                return None
+            if cursor not in self.blocked:
+                days.append(cursor)
+            cursor += timedelta(days=1)
+        return days
+
+    def _planning_predecessors(self, sprint: _Task) -> list[_Task]:
+        found: dict[int, _Task] = {}
+        parent = self.by_id.get(sprint.parent_id) if sprint.parent_id is not None else None
+        if parent is not None and parent.type == "planning":
+            found[parent.id] = parent
+        for task in self.tasks:
+            if task.type == "planning" and task.parent_id == sprint.id:
+                found[task.id] = task
+        return [found[key] for key in sorted(found)]
+
+    def _pour(self, minutes: int, earliest: date) -> list[tuple[date, int]] | None:
+        """Place ``minutes`` without committing them.
+
+        Pending chunks reduce room inside this pass, so one task cannot
+        spend the same weekly pool twice.
+        """
+
+        if minutes == 0:
+            day = self._first_open(earliest)
+            if day is None:
+                return None
+            return [(day, 0)]
+        remaining = minutes
+        chunks: list[tuple[date, int]] = []
+        pending_week: dict[tuple[int, int], int] = {}
+        pending_day: dict[date, int] = {}
+        cursor = earliest if earliest > self.intake else self.intake
+        while remaining > 0 and cursor <= self.horizon:
+            room = self._room(cursor, pending_week, pending_day)
+            if room > 0:
+                take = room if room < remaining else remaining
+                chunks.append((cursor, take))
+                pending_day[cursor] = pending_day.get(cursor, 0) + take
+                key = _week_key(cursor)
+                pending_week[key] = pending_week.get(key, 0) + take
+                remaining -= take
+            cursor += timedelta(days=1)
+        if remaining > 0:
+            return None
+        return chunks
+
+    def _first_open(self, earliest: date) -> date | None:
+        cursor = earliest if earliest > self.intake else self.intake
+        while cursor <= self.horizon:
+            if cursor not in self.blocked:
+                return cursor
+            cursor += timedelta(days=1)
+        return None
+
+    def _room(
+        self,
+        day: date,
+        pending_week: Mapping[tuple[int, int], int] | None = None,
+        pending_day: Mapping[date, int] | None = None,
+    ) -> int:
+        if day < self.intake or day > self.horizon or day in self.blocked:
+            return 0
+        key = _week_key(day)
+        extra_week = 0 if pending_week is None else pending_week.get(key, 0)
+        extra_day = 0 if pending_day is None else pending_day.get(day, 0)
+        week_left = self.capacity_minutes - self.week_demand.get(key, 0) - extra_week
+        if week_left <= 0:
+            return 0
+        day_left = DAILY_MINUTES - self.day_load.get(day, 0) - extra_day
+        if day_left <= 0:
+            return 0
+        return week_left if week_left < day_left else day_left
+
+    def _apply_commitments(self) -> None:
+        for item in self.commitments:
+            if item.day is not None:
+                if self.intake <= item.day <= self.horizon:
+                    self._add_demand(item.day, item.minutes)
+                continue
+            if item.week is None:
+                continue
+            monday = date.fromisocalendar(item.week[0], item.week[1], 1)
+            sunday = date.fromisocalendar(item.week[0], item.week[1], 7)
+            if sunday < self.intake or monday > self.horizon:
+                continue
+            key = item.week
+            self.week_demand[key] = self.week_demand.get(key, 0) + item.minutes
+
+    def _add_demand(self, day: date, minutes: int) -> None:
+        if minutes <= 0:
+            return
+        self.day_load[day] = self.day_load.get(day, 0) + minutes
+        key = _week_key(day)
+        self.week_demand[key] = self.week_demand.get(key, 0) + minutes
+
+    def _add_row(self, task: _Task, start: date, end: date, minutes: int) -> None:
+        notes = ""
+        if task.deadline is not None and end > task.deadline:
+            notes = "missed deadline"
+        self.rows.append(
+            ScheduledRow(
+                task_id=task.id,
+                title=task.title,
+                type=task.type,
+                start=start.isoformat(),
+                end=end.isoformat(),
+                hours=_minutes_to_hours(minutes),
+                notes=notes,
+            )
+        )
+        previous = self.scheduled_end.get(task.id)
+        if previous is None or end > previous:
+            self.scheduled_end[task.id] = end
+
+    def _skip(self, task: _Task, reason: str) -> None:
+        self.unscheduled.append(
+            UnscheduledTask(
+                task_id=task.id,
+                title=task.title,
+                type=task.type,
+                reason=reason,
+            )
+        )
+
+    def _priority_key(self, task: _Task) -> tuple[int, int, int]:
+        if task.goal_id in self.rank_index:
+            rank = self.rank_index[task.goal_id]
+        else:
+            rank = len(self.rank_index)
+        if task.deadline is None:
+            deadline = date.max.toordinal()
+        else:
+            deadline = task.deadline.toordinal()
+        return (rank, deadline, task.id)
+
+    def _result(self) -> PlanResult:
+        rows = tuple(
+            sorted(
+                self.rows,
+                key=lambda row: (
+                    row.start,
+                    _TYPE_ORDER.get(row.type, 9),
+                    row.task_id,
+                    row.end,
+                ),
+            )
+        )
+        unscheduled = tuple(sorted(self.unscheduled, key=lambda row: row.task_id))
+        capacity_hours = _minutes_to_hours(self.capacity_minutes)
+        overload: list[OverloadWeek] = []
+        for key in sorted(self.week_demand):
+            demand = self.week_demand[key]
+            if demand > self.capacity_minutes:
+                overload.append(
+                    OverloadWeek(
+                        iso_week=_format_week(key),
+                        demand_hours=_minutes_to_hours(demand),
+                        capacity_hours=capacity_hours,
+                    )
+                )
+        return PlanResult(rows=rows, overload_weeks=tuple(overload), unscheduled=unscheduled)
+
+
+def _normalize_tasks(tasks: Store | Sequence[Any]) -> list[_Task]:
+    if isinstance(tasks, Store):
+        raw: Sequence[Any] = tasks.list_tasks()
+    elif isinstance(tasks, Mapping) or isinstance(tasks, (str, bytes)):
+        raise PlannerError("tasks must be a sequence of tasks or a Store")
+    else:
+        raw = list(tasks)
+    normalized: list[_Task] = []
+    seen: set[int] = set()
+    for index, item in enumerate(raw):
+        task = _coerce_task(item, index)
+        if task.id in seen:
+            raise PlannerError(f"duplicate task id: {task.id}")
+        seen.add(task.id)
+        normalized.append(task)
+    return normalized
+
+
+def _coerce_task(item: Any, index: int) -> _Task:
+    def read(name: str, default: Any = None) -> Any:
+        if isinstance(item, Mapping):
+            return item.get(name, default)
+        return getattr(item, name, default)
+
+    if read("id", None) is None:
+        raise PlannerError(f"task at index {index} is missing id")
+    if read("title", None) is None:
+        raise PlannerError(f"task at index {index} is missing title")
+    if read("type", None) is None:
+        raise PlannerError(f"task at index {index} is missing type")
+    task_id = _require_int(read("id"), f"tasks[{index}].id")
+    title = read("title")
+    task_type = read("type")
+    if not isinstance(title, str):
+        raise PlannerError(f"tasks[{index}].title must be a string")
+    if not isinstance(task_type, str):
+        raise PlannerError(f"tasks[{index}].type must be a string")
+    goal_id = _optional_int(read("goal_id"), f"tasks[{index}].goal_id")
+    parent_id = _optional_int(read("parent_id"), f"tasks[{index}].parent_id")
+    est_minutes = _optional_int(read("est_minutes"), f"tasks[{index}].est_minutes")
+    sprint_days = _optional_int(read("sprint_days"), f"tasks[{index}].sprint_days")
+    if est_minutes is not None and est_minutes < 0:
+        raise PlannerError(f"tasks[{index}].est_minutes cannot be negative")
+    recur = read("recur")
+    if recur is not None and not isinstance(recur, str):
+        raise PlannerError(f"tasks[{index}].recur must be a string or null")
+    est_source = read("est_source")
+    if est_source is not None and not isinstance(est_source, str):
+        est_source = None
+    deadline = _optional_deadline(read("deadline"), f"tasks[{index}].deadline")
+    return _Task(
+        id=task_id,
+        title=title,
+        type=task_type,
+        goal_id=goal_id,
+        parent_id=parent_id,
+        est_minutes=est_minutes,
+        est_source=est_source,
+        sprint_days=sprint_days,
+        recur=recur,
+        deadline=deadline,
+    )
+
+
+def _parse_goal_rank(goal_rank: Sequence[int]) -> dict[int, int]:
+    if isinstance(goal_rank, (str, bytes)) or not isinstance(goal_rank, Sequence):
+        raise PlannerError("goal_rank must be a sequence of goal ids, best first")
+    index: dict[int, int] = {}
+    for position, goal_id in enumerate(goal_rank):
+        parsed = _require_int(goal_id, "goal_rank")
+        if parsed in index:
+            raise PlannerError(f"duplicate goal id in goal_rank: {parsed}")
+        index[parsed] = position
+    return index
+
+
+def _parse_deadlines(
+    deadlines: Mapping[Any, date | str] | None,
+    known_ids: set[int],
+) -> dict[int, date]:
+    if deadlines is None:
+        return {}
+    if not isinstance(deadlines, Mapping):
+        raise PlannerError("deadlines must be an object of task id to date")
+    parsed: dict[int, date] = {}
+    for key, value in deadlines.items():
+        task_id = _require_int(key, "deadlines key")
+        if task_id not in known_ids:
+            raise PlannerError(f"deadline for unknown task {task_id}")
+        parsed[task_id] = _parse_date(value, f"deadline for task {task_id}")
+    return parsed
+
+
+def _parse_commitments(
+    commitments: Sequence[Mapping[str, Any]],
+) -> tuple[_Commitment, ...]:
+    if isinstance(commitments, (str, bytes)) or not isinstance(commitments, Sequence):
+        raise PlannerError("fixed_commitments must be a list")
+    parsed: list[_Commitment] = []
+    for index, item in enumerate(commitments):
+        if not isinstance(item, Mapping):
+            raise PlannerError(f"fixed_commitments[{index}] must be an object")
+        if "hours" not in item:
+            raise PlannerError(f"fixed_commitments[{index}] is missing hours")
+        minutes = _hours_to_minutes(item["hours"], f"fixed_commitments[{index}].hours")
+        has_date = item.get("date") is not None
+        has_week = item.get("week") is not None
+        if has_date == has_week:
+            raise PlannerError(
+                f"fixed_commitments[{index}] needs exactly one of date or week"
+            )
+        if has_date:
+            parsed.append(
+                _Commitment(
+                    minutes=minutes,
+                    day=_parse_date(item["date"], f"fixed_commitments[{index}].date"),
+                )
+            )
+        else:
+            parsed.append(
+                _Commitment(minutes=minutes, week=_parse_week(item["week"], index))
+            )
+    return tuple(parsed)
+
+
+def _parse_week(value: Any, index: int) -> tuple[int, int]:
+    if not isinstance(value, str):
+        raise PlannerError(f"fixed_commitments[{index}].week must be YYYY-Www")
+    match = _ISO_WEEK.fullmatch(value.strip())
+    if match is None:
+        raise PlannerError(f"fixed_commitments[{index}].week must be YYYY-Www")
+    year = int(match.group(1))
+    week = int(match.group(2))
+    try:
+        date.fromisocalendar(year, week, 1)
+    except ValueError as exc:
+        raise PlannerError(f"invalid ISO week: {value}") from exc
+    return (year, week)
+
+
+def _parse_recur(text: str | None) -> _Recur | None:
+    if text is None:
+        return None
+    collapsed = " ".join(text.strip().casefold().split())
+    collapsed = collapsed.rstrip(".")
+    if not collapsed:
+        return None
+    if collapsed == "daily":
+        return _Recur("days", 1)
+    if collapsed in {"weekdays", "mon-fri", "monday-friday"}:
+        return _Recur("weekdays", 1)
+    if collapsed == "weekly":
+        return _Recur("weeks", 1)
+    if collapsed == "biweekly":
+        return _Recur("weeks", 2)
+    weekly_on = _RECUR_WEEKLY_ON.fullmatch(collapsed)
+    if weekly_on is not None:
+        weekday = _WEEKDAYS.get(weekly_on.group(1))
+        if weekday is None:
+            return None
+        return _Recur("weeks", 1, weekday=weekday)
+    biweekly_on = _RECUR_BIWEEKLY_ON.fullmatch(collapsed)
+    if biweekly_on is not None:
+        weekday = _WEEKDAYS.get(biweekly_on.group(1))
+        if weekday is None:
+            return None
+        return _Recur("weeks", 2, weekday=weekday)
+    every_days = _RECUR_EVERY_DAYS.fullmatch(collapsed)
+    if every_days is not None:
+        interval = int(every_days.group(1))
+        if interval < 1:
+            return None
+        return _Recur("days", interval)
+    every_weeks = _RECUR_EVERY_WEEKS.fullmatch(collapsed)
+    if every_weeks is not None:
+        interval = int(every_weeks.group(1))
+        if interval < 1:
+            return None
+        weekday = None
+        if every_weeks.group(2) is not None:
+            weekday = _WEEKDAYS.get(every_weeks.group(2))
+            if weekday is None:
+                return None
+        return _Recur("weeks", interval, weekday=weekday)
+    if collapsed == "monthly":
+        return _Recur("months", 1)
+    monthly_on = _RECUR_MONTHLY_ON.fullmatch(collapsed)
+    if monthly_on is not None:
+        day = int(monthly_on.group(1))
+        if not 1 <= day <= 31:
+            return None
+        return _Recur("months", 1, month_day=day)
+    every_months = _RECUR_EVERY_MONTHS.fullmatch(collapsed)
+    if every_months is not None:
+        interval = int(every_months.group(1))
+        if interval < 1:
+            return None
+        month_day = None
+        if every_months.group(2) is not None:
+            month_day = int(every_months.group(2))
+            if not 1 <= month_day <= 31:
+                return None
+        return _Recur("months", interval, month_day=month_day)
+    return None
+
+
+def _occurrences(rule: _Recur, intake: date, horizon: date) -> list[date]:
+    if rule.kind == "days":
+        step = timedelta(days=rule.interval)
+        cursor = intake
+        found: list[date] = []
+        while cursor <= horizon:
+            found.append(cursor)
+            cursor += step
+        return found
+    if rule.kind == "weekdays":
+        found = []
+        cursor = intake
+        while cursor <= horizon:
+            if cursor.weekday() < 5:
+                found.append(cursor)
+            cursor += timedelta(days=1)
+        return found
+    if rule.kind == "weeks":
+        weekday = intake.weekday() if rule.weekday is None else rule.weekday
+        delta = (weekday - intake.weekday()) % 7
+        cursor = intake + timedelta(days=delta)
+        step = timedelta(days=7 * rule.interval)
+        found = []
+        while cursor <= horizon:
+            found.append(cursor)
+            cursor += step
+        return found
+    day_of_month = intake.day if rule.month_day is None else rule.month_day
+    year, month = intake.year, intake.month
+    found = []
+    while True:
+        current = _clamp_month_day(year, month, day_of_month)
+        if current > horizon:
+            break
+        if current >= intake:
+            found.append(current)
+        year, month = _add_months(year, month, rule.interval)
+    return found
+
+
+def _clamp_month_day(year: int, month: int, day: int) -> date:
+    if month == 12:
+        first_next = date(year + 1, 1, 1)
+    else:
+        first_next = date(year, month + 1, 1)
+    last = (first_next - timedelta(days=1)).day
+    return date(year, month, day if day < last else last)
+
+
+def _add_months(year: int, month: int, count: int) -> tuple[int, int]:
+    index = year * 12 + (month - 1) + count
+    return index // 12, index % 12 + 1
+
+
+def _missing_planning_reason(ids: list[int]) -> str:
+    ordered = ", ".join(str(task_id) for task_id in sorted(ids))
+    if len(ids) == 1:
+        return f"planning task {ordered} was not scheduled"
+    return f"planning tasks {ordered} were not scheduled"
+
+
+def _span(chunks: list[tuple[date, int]]) -> tuple[date, date, int]:
+    start = chunks[0][0]
+    end = chunks[-1][0]
+    total = sum(minutes for _, minutes in chunks)
+    return start, end, total
+
+
+def _spread(total: int, count: int) -> list[int]:
+    if count <= 0:
+        raise PlannerError("sprint length must be positive")
+    if total < 0:
+        raise PlannerError("sprint duration cannot be negative")
+    base, remainder = divmod(total, count)
+    return [base + (1 if index < remainder else 0) for index in range(count)]
+
+
+def _days_from_minutes(minutes: int) -> int | None:
+    if minutes <= 0 or minutes % DAILY_MINUTES != 0:
+        return None
+    days = minutes // DAILY_MINUTES
+    if SPRINT_DAYS_MIN <= days <= SPRINT_DAYS_MAX:
+        return days
+    return None
+
+
+def _default_horizon(intake: date) -> date:
+    anniversary = _add_years(intake, 1)
+    return anniversary - timedelta(days=1)
+
+
+def _add_years(value: date, years: int) -> date:
+    try:
+        return value.replace(year=value.year + years)
+    except ValueError:
+        return value.replace(year=value.year + years, day=28)
+
+
+def _week_key(day: date) -> tuple[int, int]:
+    iso = day.isocalendar()
+    return (iso.year, iso.week)
+
+
+def _format_week(key: tuple[int, int]) -> str:
+    return f"{key[0]}-W{key[1]:02d}"
+
+
+def _parse_date(value: date | str, label: str) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            pass
+    raise PlannerError(f"invalid {label}: {value!r}")
+
+
+def _optional_deadline(value: Any, label: str) -> date | None:
+    if value is None or value == "":
+        return None
+    return _parse_date(value, label)
+
+
+def _hours_to_minutes(hours: Any, label: str) -> int:
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+        raise PlannerError(f"{label} must be a number of hours")
+    if isinstance(hours, float) and not math.isfinite(hours):
+        raise PlannerError(f"{label} must be a finite number of hours")
+    if hours < 0:
+        raise PlannerError(f"{label} cannot be negative")
+    quantized = (Decimal(str(hours)) * Decimal(60)).quantize(
+        Decimal("1"),
+        rounding=ROUND_HALF_EVEN,
+    )
+    return int(quantized)
+
+
+def _minutes_to_hours(minutes: int) -> float:
+    return float(minutes) / 60.0
+
+
+def _require_int(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        raise PlannerError(f"{label} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            return int(text)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    raise PlannerError(f"{label} must be an integer")
+
+
+def _optional_int(value: Any, label: str) -> int | None:
+    if value is None:
+        return None
+    return _require_int(value, label)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
