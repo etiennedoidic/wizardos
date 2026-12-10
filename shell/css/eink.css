@@ -1,0 +1,20 @@
+/* E-ink profile: pure black on white, thick borders, glyphs for type, no motion.
+   Applies when <html data-profile="eink">. */
+[data-profile="eink"] { font-size: 20px; }
+[data-profile="eink"] body { background: #fff; color: #000; }
+[data-profile="eink"] *, [data-profile="eink"] *::before, [data-profile="eink"] *::after {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+  box-shadow: none !important; text-shadow: none !important; border-radius: 0 !important; }
+[data-profile="eink"] .btn, [data-profile="eink"] .chip, [data-profile="eink"] .field { border-width: 3px; min-height: 3rem; }
+[data-profile="eink"] .btn.primary { background: #000; color: #fff; }
+[data-profile="eink"] .board, [data-profile="eink"] .bar { border-width: 3px; }
+/* Task type = glyph (base.css) + border style. No color needed. */
+[data-profile="eink"] .card { border: 3px solid #000; background: #fff; }
+[data-profile="eink"] .card[data-type="planning"]  { border-style: dashed; }
+[data-profile="eink"] .card[data-type="work"]      { border-style: solid; }
+[data-profile="eink"] .card[data-type="sprint"]    { border-style: double; border-width: 5px; }
+[data-profile="eink"] .card[data-type="recurring"] { border-style: dotted; }
+[data-profile="eink"] .agent-box { border: 3px dashed #000; background: #fff; }
+[data-profile="eink"] .agent-box > .agent-label::before { content: "[AGENT] "; }
+[data-profile="eink"] .sheet { background: #fff; border-top-width: 5px; }
+[data-profile="eink"] a { text-decoration: underline; }
