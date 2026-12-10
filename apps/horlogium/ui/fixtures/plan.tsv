@@ -1,0 +1,100 @@
+id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	source_note
+1	Workbench top	shop	sprint	2026-01-05	2026-01-16	10	guess	A flat, stiff bench		18600	pine\tfrom the co-op\nlast winter's price
+2	Read the joinery book	study	work	2026-01-05	2026-01-30	3	last-year	Finish the joinery book		2800	A library hold, then a used copy.
+3	Grimoire notes	code	sprint	2026-01-12	2026-02-06	8	guess	Notes that can be found again	2		Evenings, after the shop closes.
+4	January lumber	shop	work	2026-01-09	2026-01-09	2	quoted	Stock on the bench	1	22000	Co-op delivery window.
+5	Seal the north windows	house	sprint	2026-02-02	2026-02-20	6	measured	North windows stop weeping		5000 EUR,14000 USD	Rope caulk counted from last year.
+6	Dinner with a friend	kin	work	2026-02-14	2026-02-14	0	calendar	A Saturday that is not the shop		6000	
+7	Start pepper seeds	garden	sprint	2026-02-16	2026-03-06	2	last-year	Seedlings for the cold frame		1800	Same varieties as last February.
+8	Planner schema	code	planning	2026-03-02	2026-03-27	9	guess	A plan the year view can read	3		
+9	Tax packet in the mail	money	work	2026-03-08	2026-03-08	2	calendar	The packet leaves the house			Same Saturday as last year.
+10	Bookshelf carcase	shop	sprint	2026-03-16	2026-04-17	12	measured	Carcase glued and square	1	24000	Cherry, board feet counted twice.
+11	Spring strength block	body	sprint	2026-03-30	2026-05-08	4	last-year	The same three lifts, heavier			
+12	Turn the beds	garden	sprint	2026-04-06	2026-04-24	5	measured	Compost in, beds ready	7	3600	One co-op load of compost.
+13	Parent's birthday	kin	work	2026-04-11	2026-04-11	0	calendar	Be there, not in the shop		4000	
+14	Quarterly books	money	work	2026-04-15	2026-04-15	3	calendar	The quarter closed	9	0	Second packet of the year.
+15	Horlogium year view	code	sprint	2026-04-20	2026-05-15	8	guess	The whole year on one sheet	8		
+16	Hardware market	shop	work	2026-05-02	2026-05-02	3	last-year	Hinges and pulls in hand		3500	Last May's market list.
+17	Fit the drawers	shop	sprint	2026-05-11	2026-05-29	11	measured	Drawers that slide	1,10	6400	Plywood and a pair of slides.
+18	Transplant and mulch	garden	sprint	2026-05-18	2026-06-05	4	last-year	Peppers out of the frame	12	2200	One straw bale.
+19	Paint the stair hall	house	sprint	2026-06-08	2026-06-26	7	quoted	The hall is one colour		9600	Quote was for two coats. One will do.
+20	Search notes	study	work	2026-06-15	2026-07-03	3	guess	Find a note without remembering its name	3		
+21	Solstice picnic	kin	work	2026-06-21	2026-06-21	0	calendar	Longest day, not spent indoors		2500	
+22	Shop closes early	shop	work	2026-06-21	2026-06-21	0	calendar	Leave in time for the picnic			
+23	Seance and intake	code	sprint	2026-07-06	2026-07-31	8	guess	A session that keeps both notes	8		
+24	Shop closed	shop	work	2026-07-04	2026-07-04	0	calendar	A day off			
+25	Quarterly books	money	work	2026-07-15	2026-07-15	3	calendar	The quarter closed	9	0	
+26	August watering rota	garden	sprint	2026-07-13	2026-08-21	3	last-year	Beds alive through the hot weeks	18		Same dawn rota as last July.
+27	Table frame	shop	sprint	2026-08-03	2026-08-28	10	measured	Frame dry-fitted	17	21000	Oak, counted in board feet.
+28	County fair	kin	work	2026-08-15	2026-08-15	0	calendar	Go, and come home dusty		3000	
+29	Fall mileage	body	sprint	2026-09-01	2026-10-16	4	last-year	Easy miles before the dark			
+30	Dentist	body	work	2026-09-08	2026-09-08	1	calendar	Keep the Tuesday opening			
+31	Server and shell	code	sprint	2026-09-14	2026-10-09	9	guess	One machine serves the pages	23		
+32	Apple press	garden	work	2026-10-03	2026-10-03	4	last-year	Jars on the shelf			The neighbour's press.
+33	Insulate the attic hatch	house	sprint	2026-10-12	2026-10-30	5	measured	The hatch stops sweating		4800	Rigid foam, one sheet.
+34	Quarterly books	money	work	2026-10-15	2026-10-15	3	calendar	The quarter closed	9	0	
+35	Hallowe'en at the shop	kin	work	2026-10-31	2026-10-31	0	calendar	Cider and a light in the window		1800	
+36	Chair prototypes	shop	sprint	2026-11-02	2026-11-27	12	guess	Two chairs that can be sat in	27	15000	Ash. The first one will teach the second.
+37	Duration estimates	study	work	2026-11-09	2026-11-20	3	guess	Every estimate names its source	20		
+38	Garlic and beds to sleep	garden	sprint	2026-11-16	2026-12-04	3	last-year	Garlic in before the ground locks	26	1600	Seed garlic from last year's best.
+39	Thanksgiving	kin	work	2026-11-26	2026-11-26	0	calendar	The table full, the shop dark		8000	
+40	Year sheet polish	code	sprint	2026-12-07	2026-12-24	6	measured	The sheet holds a real plan	15		
+41	Show the year sheet	code	work	2026-12-10	2026-12-10	2	calendar	Read the year out loud	40		
+42	Holiday cooking	kin	sprint	2026-12-20	2026-12-26	4	last-year	Feed the house		12000	Last December's market receipts.
+43	Longest night supper	kin	work	2026-12-21	2026-12-21	0	calendar	Supper at the dark of the year	42	4500	
+44	Freeze the plan	code	work	2026-12-21	2026-12-21	1	calendar	Stop editing the year	40		
+45	Oil the tools	shop	sprint	2026-12-28	2027-01-03	4	guess	Edges oiled, tools put to bed	36	1400	camellia\\oil, one bottle.
+46	New Year's Day	kin	work	2027-01-01	2027-01-01	0	calendar	A quiet first day			
+47	Monday hour	body	recurring	2026-01-05	2026-01-05	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-01-12	2026-01-12	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-01-19	2026-01-19	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-01-26	2026-01-26	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-02-02	2026-02-02	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-02-09	2026-02-09	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-02-16	2026-02-16	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-02-23	2026-02-23	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-03-02	2026-03-02	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-03-09	2026-03-09	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-03-16	2026-03-16	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-03-23	2026-03-23	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-03-30	2026-03-30	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-04-06	2026-04-06	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-04-13	2026-04-13	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-04-20	2026-04-20	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-04-27	2026-04-27	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-05-04	2026-05-04	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-05-11	2026-05-11	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-05-18	2026-05-18	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-05-25	2026-05-25	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-06-01	2026-06-01	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-06-08	2026-06-08	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-06-15	2026-06-15	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-06-22	2026-06-22	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-06-29	2026-06-29	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-07-06	2026-07-06	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-07-13	2026-07-13	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-07-20	2026-07-20	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-07-27	2026-07-27	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-08-03	2026-08-03	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-08-10	2026-08-10	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-08-17	2026-08-17	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-08-24	2026-08-24	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-08-31	2026-08-31	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-09-07	2026-09-07	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-09-14	2026-09-14	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-09-21	2026-09-21	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-09-28	2026-09-28	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-10-05	2026-10-05	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-10-12	2026-10-12	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-10-19	2026-10-19	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-10-26	2026-10-26	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-11-02	2026-11-02	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-11-09	2026-11-09	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-11-16	2026-11-16	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-11-23	2026-11-23	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-11-30	2026-11-30	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-12-07	2026-12-07	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-12-14	2026-12-14	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-12-21	2026-12-21	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2026-12-28	2026-12-28	1	calendar	Keep a pulse			
+47	Monday hour	body	recurring	2027-01-04	2027-01-04	1	calendar	Keep a pulse			

@@ -1,0 +1,1052 @@
+/* Horlogium year view.
+   ?plan=<id> loads /api/plan/<id>.json and /api/plan/<id>.tsv.
+   Otherwise window.HORLOGIUM_PLAN / #horlogium-plan, then the fixture pair
+   fixtures/plan.json and fixtures/plan.tsv. See README.md. */
+(function () {
+  "use strict";
+
+  var COLS = 21;
+  var DEFAULT_JSON = "fixtures/plan.json";
+  var DEFAULT_TSV = "fixtures/plan.tsv";
+  var TSV_COLUMNS = [
+    "id", "title", "category", "type", "start", "end",
+    "h_per_week", "est_source", "goal", "depends_on", "cost", "source_note"
+  ];
+  var MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  var MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var DOW = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+  var PALETTE = [
+    { swatch: "#f3cfc6", ink: "#7c2f26" },
+    { swatch: "#d5dcf2", ink: "#24356b" },
+    { swatch: "#d3e6d4", ink: "#1f4d32" },
+    { swatch: "#f3e0c0", ink: "#7a4e10" },
+    { swatch: "#f6d4e0", ink: "#7a3048" },
+    { swatch: "#d7e3ea", ink: "#2c4554" },
+    { swatch: "#e6e3c2", ink: "#4e4816" },
+    { swatch: "#ead6c8", ink: "#5c3a28" }
+  ];
+  var NAMED = {
+    shop: 0,
+    code: 1,
+    garden: 2,
+    body: 3,
+    kin: 4,
+    study: 5,
+    money: 6,
+    house: 7
+  };
+
+  var yearEl = document.getElementById("year");
+  var asideEl = document.getElementById("aside");
+  var detailEl = document.getElementById("detail");
+  var statusEl = document.getElementById("status");
+  var legendEl = document.getElementById("legend");
+  var titleEl = document.getElementById("plan-title");
+  var rangeEl = document.getElementById("range");
+  var modeButton = document.getElementById("mode-toggle");
+
+  var itemsById = new Map();
+  var pinned = null;
+  var hideTimer = 0;
+  var modeLocked = false;
+
+  function parseDate(value) {
+    if (value == null || value === "") return null;
+    var match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value).trim());
+    if (!match) return null;
+    var y = Number(match[1]);
+    var m = Number(match[2]);
+    var d = Number(match[3]);
+    var date = new Date(y, m - 1, d);
+    if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+    return date;
+  }
+
+  function addDays(date, n) {
+    var next = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    next.setDate(next.getDate() + n);
+    return next;
+  }
+
+  function addYears(date, n) {
+    var y = date.getFullYear() + n;
+    var m = date.getMonth();
+    var day = date.getDate();
+    var next = new Date(y, m, day);
+    if (next.getMonth() !== m) return new Date(y, m + 1, 0);
+    return next;
+  }
+
+  function daysBetween(a, b) {
+    var utc = function (date) {
+      return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    };
+    return Math.round((utc(b) - utc(a)) / 86400000);
+  }
+
+  function mondayOnOrBefore(date) {
+    var sinceMonday = (date.getDay() + 6) % 7;
+    return addDays(date, -sinceMonday);
+  }
+
+  function iso(date) {
+    var m = String(date.getMonth() + 1);
+    var d = String(date.getDate());
+    if (m.length < 2) m = "0" + m;
+    if (d.length < 2) d = "0" + d;
+    return date.getFullYear() + "-" + m + "-" + d;
+  }
+
+  function formatLong(date) {
+    return date.getDate() + " " + MONTHS[date.getMonth()] + " " + date.getFullYear();
+  }
+
+  function formatShort(date) {
+    return date.getDate() + " " + MONTHS_SHORT[date.getMonth()] + " " + date.getFullYear();
+  }
+
+  function unescapeTsv(value) {
+    var out = "";
+    for (var i = 0; i < value.length; i += 1) {
+      if (value.charAt(i) === "\\" && i + 1 < value.length) {
+        var next = value.charAt(i + 1);
+        if (next === "\\") { out += "\\"; i += 1; continue; }
+        if (next === "n") { out += "\n"; i += 1; continue; }
+        if (next === "t") { out += "\t"; i += 1; continue; }
+      }
+      out += value.charAt(i);
+    }
+    return out;
+  }
+
+  function parseTsv(text) {
+    var lines = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) throw new Error("The plan TSV is empty.");
+    var header = lines[0].split("\t");
+    var headerOk = header.length === TSV_COLUMNS.length && header.every(function (col, index) {
+      return col === TSV_COLUMNS[index];
+    });
+    if (!headerOk) throw new Error("The plan TSV header does not match the export columns.");
+    var rows = [];
+    for (var i = 1; i < lines.length; i += 1) {
+      if (lines[i] === "") continue;
+      var cells = lines[i].split("\t");
+      if (cells.length !== TSV_COLUMNS.length) {
+        throw new Error("Plan TSV row " + i + " does not have " + TSV_COLUMNS.length + " columns.");
+      }
+      var row = {};
+      TSV_COLUMNS.forEach(function (col, index) {
+        row[col] = unescapeTsv(cells[index]);
+      });
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function rowId(row) {
+    if (!row || typeof row !== "object") return "";
+    if (row.task_id != null && row.task_id !== "") return String(row.task_id);
+    if (row.id != null && row.id !== "") return String(row.id);
+    return "";
+  }
+
+  function fromExportRow(row) {
+    return {
+      id: rowId(row),
+      title: row.title || "",
+      category: row.category || "",
+      type: row.type || "",
+      start: row.start || "",
+      end: row.end || "",
+      h_per_week: row.h_per_week != null ? row.h_per_week : "",
+      hours: row.hours,
+      est_source: row.est_source || "",
+      goal: row.goal || "",
+      depends_on: row.depends_on == null ? "" : String(row.depends_on),
+      cost: row.cost != null ? row.cost : "",
+      source_note: row.source_note || "",
+      notes: row.notes || "",
+      reason: row.reason || ""
+    };
+  }
+
+  function normalizeInput(data, tsvText) {
+    if (typeof data === "string") {
+      var trimmed = data.trim();
+      if (trimmed.charAt(0) === "{" || trimmed.charAt(0) === "[") data = JSON.parse(data);
+      else { tsvText = data; data = null; }
+    }
+    var json = data;
+    if (json && typeof json === "object" && json.json && !json.rows) {
+      tsvText = tsvText || json.tsv || null;
+      json = json.json;
+    }
+    var tsvRows = null;
+    if (typeof tsvText === "string" && tsvText.trim()) tsvRows = parseTsv(tsvText);
+    var title = "";
+    var start = "";
+    var planId = "";
+    var jsonRows = [];
+    var unscheduled = [];
+    var overload = [];
+    if (Array.isArray(json)) jsonRows = json;
+    else if (json && typeof json === "object") {
+      title = json.title || json.name || "";
+      start = json.start || json.start_date || "";
+      planId = json.planId || json.plan_id || "";
+      jsonRows = json.rows || json.items || json.tasks || [];
+      unscheduled = json.unscheduled || [];
+      overload = json.overload_weeks || json.overload || [];
+    } else if (!tsvRows) {
+      throw new Error("Plan JSON must be an object or an array of rows.");
+    }
+    var grid;
+    if (tsvRows) {
+      var extra = new Map();
+      jsonRows.forEach(function (row) {
+        if (!row || typeof row !== "object") return;
+        var id = rowId(row);
+        if (id && row.start) extra.set(id + "@" + row.start, row);
+      });
+      grid = tsvRows.map(function (row) {
+        var hit = extra.get(String(row.id) + "@" + row.start);
+        if (!hit) return row;
+        if (hit.notes) row.notes = hit.notes;
+        if (hit.hours != null && row.hours == null) row.hours = hit.hours;
+        return row;
+      });
+    } else {
+      grid = jsonRows.map(fromExportRow);
+    }
+    return {
+      title: title,
+      start: start,
+      planId: planId,
+      rows: grid,
+      unscheduled: unscheduled.map(fromExportRow),
+      overload: overload
+    };
+  }
+
+  function isMark(row, start, end) {
+    var type = String(row.type || "").trim().toLowerCase();
+    if (type === "event") return true;
+    if (type === "sprint") return false;
+    return start.getTime() === end.getTime();
+  }
+
+  function segments(startIndex, endIndex) {
+    var parts = [];
+    var i = startIndex;
+    while (i <= endIndex) {
+      var row = Math.floor(i / COLS);
+      var rowEnd = Math.min(endIndex, row * COLS + COLS - 1);
+      parts.push({
+        row: row,
+        col: i % COLS,
+        span: rowEnd - i + 1,
+        first: i === startIndex,
+        last: rowEnd === endIndex
+      });
+      i = rowEnd + 1;
+    }
+    return parts;
+  }
+
+  function compile(plan) {
+    var warnings = [];
+    var skipped = 0;
+    var parsed = [];
+    var offRaw = (plan.unscheduled || []).slice();
+    var minStart = null;
+
+    plan.rows.forEach(function (row, index) {
+      if (!row || typeof row !== "object") {
+        skipped += 1;
+        return;
+      }
+      var type = String(row.type || "").trim().toLowerCase();
+      var start = parseDate(row.start);
+      var end = parseDate(row.end) || start;
+      if (type === "habit-reserved" || !start) {
+        offRaw.push(row);
+        return;
+      }
+      if (!end || end < start) {
+        skipped += 1;
+        return;
+      }
+      if (!minStart || start < minStart) minStart = start;
+      parsed.push({ row: row, start: start, end: end, index: index });
+    });
+
+    var rangeStart = parseDate(plan.start) || minStart;
+    if (!rangeStart) {
+      var onlyOff = offRaw.map(function (row, index) {
+        return {
+          key: "off-" + (rowId(row) || String(index)),
+          id: rowId(row),
+          title: String((row && row.title) || "").trim() || "Untitled",
+          category: String((row && row.category) || "").trim(),
+          type: String((row && row.type) || "").trim(),
+          reason: String((row && row.reason) || "").trim(),
+          notes: row && row.notes ? String(row.notes) : "",
+          source_note: row && row.source_note ? String(row.source_note) : "",
+          offsheet: true,
+          hatch: 0,
+          swatch: "#fff",
+          ink: "#1c1612"
+        };
+      });
+      var onlyById = new Map();
+      onlyOff.forEach(function (item) { onlyById.set(item.key, item); });
+      return {
+        title: plan.title || plan.planId || "",
+        start: null,
+        last: null,
+        cells: [],
+        rowCount: 0,
+        lanesPerRow: [],
+        items: [],
+        byId: onlyById,
+        legend: [],
+        warnings: warnings,
+        barCount: 0,
+        markCount: 0,
+        unscheduled: onlyOff,
+        overload: plan.overload || []
+      };
+    }
+    var rangeEnd = addYears(rangeStart, 1);
+    var lastDay = addDays(rangeEnd, -1);
+    var gridStart = mondayOnOrBefore(rangeStart);
+    var count = daysBetween(gridStart, lastDay) + 1;
+    var remainder = count % COLS;
+    if (remainder) count += COLS - remainder;
+
+    var today = new Date();
+    today = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+    var cells = [];
+    var prevInRange = null;
+    for (var i = 0; i < count; i += 1) {
+      var date = addDays(gridStart, i);
+      var inRange = date >= rangeStart && date < rangeEnd;
+      var monthLabel = "";
+      if (inRange) {
+        var yearChanged = !prevInRange || date.getFullYear() !== prevInRange.getFullYear();
+        var monthChanged = !prevInRange || date.getMonth() !== prevInRange.getMonth() || yearChanged;
+        if (monthChanged) {
+          monthLabel = MONTHS_SHORT[date.getMonth()];
+          if (yearChanged) monthLabel += " ’" + String(date.getFullYear()).slice(2);
+        }
+        prevInRange = date;
+      }
+      cells.push({
+        date: date,
+        iso: iso(date),
+        inRange: inRange,
+        before: date < rangeStart,
+        today: inRange && date.getTime() === today.getTime(),
+        monthLabel: monthLabel
+      });
+    }
+
+    var styles = new Map();
+    var nextFree = 0;
+    function styleFor(name) {
+      var label = String(name || "").trim() || "uncategorised";
+      var key = label.toLowerCase();
+      if (styles.has(key)) return styles.get(key);
+      var idx = Object.prototype.hasOwnProperty.call(NAMED, key) ? NAMED[key] : null;
+      if (idx === null) {
+        var taken = new Set();
+        styles.forEach(function (style) { taken.add(style.hatch); });
+        idx = nextFree;
+        while (taken.has(idx % PALETTE.length) && taken.size < PALETTE.length) idx += 1;
+        nextFree = idx + 1;
+      }
+      var colour = PALETTE[idx % PALETTE.length];
+      var style = {
+        name: label,
+        hatch: idx % PALETTE.length,
+        swatch: colour.swatch,
+        ink: colour.ink
+      };
+      styles.set(key, style);
+      return style;
+    }
+
+    var items = [];
+    parsed.forEach(function (entry) {
+      var row = entry.row;
+      var id = rowId(row).trim();
+      if (!id) {
+        id = "row-" + (entry.index + 1);
+        warnings.push("A row had no id.");
+      }
+      var style = styleFor(String(row.category || "").trim() || String(row.type || "").trim());
+      var mark = isMark(row, entry.start, entry.end);
+      var startIndex = daysBetween(gridStart, entry.start);
+      var endIndex = daysBetween(gridStart, entry.end);
+      var lastIndex = daysBetween(gridStart, lastDay);
+      if (endIndex < 0 || startIndex > lastIndex) return;
+      startIndex = Math.max(0, startIndex);
+      endIndex = Math.min(lastIndex, endIndex);
+      items.push({
+        key: id + "@" + iso(entry.start),
+        id: id,
+        title: String(row.title || "").trim() || "Untitled",
+        category: String(row.category || "").trim(),
+        type: String(row.type || "").trim(),
+        start: entry.start,
+        end: entry.end,
+        h_per_week: row.h_per_week,
+        hours: row.hours,
+        est_source: row.est_source == null ? "" : String(row.est_source),
+        goal: row.goal == null ? "" : String(row.goal),
+        depends_on: row.depends_on == null ? "" : String(row.depends_on),
+        cost: row.cost,
+        source_note: row.source_note == null ? "" : String(row.source_note),
+        notes: row.notes == null ? "" : String(row.notes),
+        reason: "",
+        hatch: style.hatch,
+        swatch: style.swatch,
+        ink: style.ink,
+        mark: mark,
+        lane: 0,
+        startIndex: startIndex,
+        endIndex: endIndex,
+        segments: mark ? [] : segments(startIndex, endIndex)
+      });
+    });
+
+    var bars = items.filter(function (item) { return !item.mark; });
+    bars.sort(function (a, b) {
+      return a.startIndex - b.startIndex || b.endIndex - a.endIndex;
+    });
+    var laneEnds = [];
+    bars.forEach(function (item) {
+      var placed = false;
+      for (var lane = 0; lane < laneEnds.length; lane += 1) {
+        if (laneEnds[lane] < item.startIndex) {
+          item.lane = lane;
+          laneEnds[lane] = item.endIndex;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        item.lane = laneEnds.length;
+        laneEnds.push(item.endIndex);
+      }
+    });
+
+    var rowCount = count / COLS;
+    var lanesPerRow = [];
+    for (var r = 0; r < rowCount; r += 1) lanesPerRow.push(1);
+    bars.forEach(function (item) {
+      item.segments.forEach(function (seg) {
+        lanesPerRow[seg.row] = Math.max(lanesPerRow[seg.row], item.lane + 1);
+      });
+    });
+
+    var offSeen = new Set();
+    var unscheduled = [];
+    offRaw.forEach(function (row, index) {
+      if (!row || typeof row !== "object") return;
+      var id = rowId(row).trim();
+      if (id && offSeen.has(id)) return;
+      if (id) offSeen.add(id);
+      unscheduled.push({
+        key: "off-" + (id || String(index)),
+        id: id,
+        title: String(row.title || "").trim() || "Untitled",
+        category: String(row.category || "").trim(),
+        type: String(row.type || "").trim(),
+        reason: String(row.reason || "").trim(),
+        goal: row.goal == null ? "" : String(row.goal),
+        source_note: row.source_note == null ? "" : String(row.source_note),
+        notes: row.notes == null ? "" : String(row.notes),
+        offsheet: true,
+        hatch: 0,
+        swatch: "transparent",
+        ink: "currentColor"
+      });
+    });
+
+    var byId = new Map();
+    items.forEach(function (item) {
+      byId.set(item.key, item);
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    });
+    unscheduled.forEach(function (item) { byId.set(item.key, item); });
+
+    var legend = [];
+    styles.forEach(function (style) { legend.push(style); });
+
+    if (skipped) {
+      warnings.unshift("Skipped " + skipped + (skipped === 1 ? " row" : " rows") + " with no usable date.");
+    }
+
+    return {
+      title: plan.title || plan.planId || "",
+      start: rangeStart,
+      last: lastDay,
+      cells: cells,
+      rowCount: rowCount,
+      lanesPerRow: lanesPerRow,
+      items: items,
+      byId: byId,
+      legend: legend,
+      warnings: warnings,
+      barCount: bars.length,
+      markCount: items.length - bars.length,
+      unscheduled: unscheduled,
+      overload: plan.overload || []
+    };
+  }
+
+  function ariaLabel(item) {
+    var when = item.start.getTime() === item.end.getTime()
+      ? formatShort(item.start)
+      : formatShort(item.start) + " to " + formatShort(item.end);
+    return item.title + ", " + item.category + " " + (item.type || "") + ", " + when;
+  }
+
+  function render(model) {
+    itemsById = model.byId;
+    pinned = null;
+    detailEl.hidden = true;
+
+    titleEl.textContent = model.title || "Year plan";
+    document.title = "Horlogium — " + titleEl.textContent;
+    if (!model.start || !model.cells.length) {
+      rangeEl.textContent = "";
+      yearEl.removeAttribute("aria-label");
+      statusEl.textContent = "Nothing scheduled.";
+      statusEl.classList.remove("is-error");
+      legendEl.replaceChildren();
+      yearEl.replaceChildren();
+      var empty = document.createElement("p");
+      empty.className = "empty-year";
+      empty.textContent = "Nothing scheduled on this plan.";
+      yearEl.appendChild(empty);
+      renderAside(model);
+      return;
+    }
+    rangeEl.textContent = formatLong(model.start) + " – " + formatLong(model.last);
+    yearEl.setAttribute("aria-label", "Year from " + formatLong(model.start) + " to " + formatLong(model.last));
+
+    var counts = model.barCount + (model.barCount === 1 ? " bar" : " bars");
+    counts += " · " + model.markCount + (model.markCount === 1 ? " mark" : " marks");
+    if (model.unscheduled && model.unscheduled.length) {
+      counts += " · " + model.unscheduled.length + " not on the sheet";
+    }
+    statusEl.textContent = model.warnings.length ? counts + " · " + model.warnings.join(" ") : counts;
+    statusEl.classList.toggle("is-error", false);
+
+    legendEl.replaceChildren();
+    model.legend.forEach(function (cat) {
+      var li = document.createElement("li");
+      var swatch = document.createElement("span");
+      swatch.className = "swatch hatch-" + cat.hatch;
+      swatch.style.setProperty("--swatch", cat.swatch);
+      swatch.style.setProperty("--ink", cat.ink);
+      swatch.setAttribute("aria-hidden", "true");
+      li.appendChild(swatch);
+      li.appendChild(document.createTextNode(cat.name));
+      legendEl.appendChild(li);
+    });
+
+    var dow = document.createElement("div");
+    dow.className = "dow";
+    dow.setAttribute("aria-hidden", "true");
+    for (var g = 0; g < 3; g += 1) {
+      DOW.forEach(function (name) {
+        var span = document.createElement("span");
+        span.textContent = name;
+        dow.appendChild(span);
+      });
+    }
+
+    var rows = [];
+    for (var r = 0; r < model.rowCount; r += 1) {
+      var gridrow = document.createElement("div");
+      gridrow.className = "gridrow";
+      gridrow.style.setProperty("--lanes", String(model.lanesPerRow[r]));
+      var days = document.createElement("div");
+      days.className = "days";
+      gridrow.appendChild(days);
+      var bars = document.createElement("div");
+      bars.className = "bars";
+      gridrow.appendChild(bars);
+      rows.push({ days: days, bars: bars, marks: [] });
+    }
+
+    model.cells.forEach(function (cell, index) {
+      var row = rows[Math.floor(index / COLS)];
+      var day = document.createElement("div");
+      day.className = "day";
+      if (!cell.inRange) day.classList.add(cell.before ? "is-before" : "is-beyond");
+      if (cell.today) day.classList.add("is-today");
+      if (cell.monthLabel) day.classList.add("is-month");
+      day.dataset.date = cell.iso;
+      var head = document.createElement("div");
+      head.className = "dayhead";
+      if (cell.inRange) {
+        var num = document.createElement("span");
+        num.className = "num";
+        num.textContent = String(cell.date.getDate());
+        head.appendChild(num);
+        if (cell.monthLabel) {
+          var mon = document.createElement("span");
+          mon.className = "mon";
+          mon.textContent = cell.monthLabel;
+          head.appendChild(mon);
+        }
+      }
+      var marks = document.createElement("span");
+      marks.className = "marks";
+      head.appendChild(marks);
+      day.appendChild(head);
+      row.days.appendChild(day);
+      row.marks.push(marks);
+    });
+
+    model.items.forEach(function (item) {
+      if (item.mark) {
+        var marks = rows[Math.floor(item.startIndex / COLS)].marks[item.startIndex % COLS];
+        var mark = document.createElement("button");
+        mark.type = "button";
+        mark.className = "mark hatch-" + item.hatch;
+        mark.style.setProperty("--swatch", item.swatch);
+        mark.style.setProperty("--ink", item.ink);
+        mark.dataset.item = item.key;
+        mark.setAttribute("aria-label", ariaLabel(item));
+        marks.appendChild(mark);
+        return;
+      }
+      item.segments.forEach(function (seg) {
+        var bar = document.createElement("button");
+        bar.type = "button";
+        bar.className = "bar hatch-" + item.hatch +
+          (seg.first ? " is-first" : "") +
+          (seg.last ? " is-last" : "");
+        bar.style.setProperty("--swatch", item.swatch);
+        bar.style.setProperty("--ink", item.ink);
+        bar.style.setProperty("--col", String(seg.col));
+        bar.style.setProperty("--span", String(seg.span));
+        bar.style.setProperty("--lane", String(item.lane));
+        bar.dataset.item = item.key;
+        bar.setAttribute("aria-label", ariaLabel(item));
+        var label = document.createElement("span");
+        label.textContent = item.title;
+        bar.appendChild(label);
+        rows[seg.row].bars.appendChild(bar);
+      });
+    });
+
+    var fragment = document.createDocumentFragment();
+    fragment.appendChild(dow);
+    rows.forEach(function (row) { fragment.appendChild(row.days.parentNode); });
+    yearEl.replaceChildren(fragment);
+    renderAside(model);
+  }
+
+  function decimalText(value) {
+    if (value == null || value === "") return "";
+    var raw = String(value).trim();
+    if (raw === "") return "";
+    var n = Number(raw);
+    if (!Number.isFinite(n)) return raw;
+    var text = n.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    if (text === "" || text === "-" || text === "-0") return "0";
+    return text;
+  }
+
+  function renderAside(model) {
+    if (!asideEl) return;
+    asideEl.replaceChildren();
+    var off = model.unscheduled || [];
+    var overload = model.overload || [];
+    if (!off.length && !overload.length) {
+      asideEl.hidden = true;
+      return;
+    }
+    asideEl.hidden = false;
+    if (off.length) {
+      var heading = document.createElement("h2");
+      heading.textContent = "Not on the sheet";
+      asideEl.appendChild(heading);
+      var list = document.createElement("ul");
+      off.forEach(function (item) {
+        var li = document.createElement("li");
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "aside-item";
+        button.dataset.item = item.key;
+        button.textContent = item.title;
+        li.appendChild(button);
+        var meta = [item.type, item.reason].filter(Boolean).join(" · ");
+        if (meta) {
+          var span = document.createElement("span");
+          span.className = "aside-meta";
+          span.textContent = meta;
+          li.appendChild(span);
+        }
+        list.appendChild(li);
+      });
+      asideEl.appendChild(list);
+    }
+    if (overload.length) {
+      var overHeading = document.createElement("h2");
+      overHeading.textContent = "Over capacity";
+      asideEl.appendChild(overHeading);
+      var weeks = document.createElement("ul");
+      overload.forEach(function (week) {
+        var li = document.createElement("li");
+        li.textContent = (week.iso_week || "Week") + " · " +
+          decimalText(week.demand_hours) + " h demanded, " +
+          decimalText(week.capacity_hours) + " h capacity";
+        weeks.appendChild(li);
+      });
+      asideEl.appendChild(weeks);
+    }
+  }
+
+  function dependLabel(raw) {
+    if (raw == null || String(raw).trim() === "") return "";
+    return String(raw).split(",").map(function (part) {
+      var id = part.trim();
+      if (!id) return "";
+      var item = itemsById.get(id);
+      return item ? item.title : id;
+    }).filter(Boolean).join(", ");
+  }
+
+  function hoursLabel(value) {
+    var text = decimalText(value);
+    if (text === "") return "";
+    return text + " h/week";
+  }
+
+  function totalHoursLabel(value) {
+    var text = decimalText(value);
+    if (text === "") return "";
+    return text + " h";
+  }
+
+  function costLabel(value) {
+    if (value == null || value === "") return "";
+    return String(value);
+  }
+
+  function addField(parent, label, value) {
+    if (value == null || value === "") return;
+    var p = document.createElement("p");
+    var k = document.createElement("span");
+    k.className = "k";
+    k.textContent = label;
+    p.appendChild(k);
+    p.appendChild(document.createTextNode(value));
+    parent.appendChild(p);
+  }
+
+  function fillDetail(item) {
+    detailEl.replaceChildren();
+    var top = document.createElement("div");
+    top.className = "detail-top";
+    var title = document.createElement("p");
+    title.className = "detail-title";
+    title.textContent = item.title;
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "detail-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", function () { unpin(); });
+    top.appendChild(title);
+    top.appendChild(close);
+    detailEl.appendChild(top);
+
+    var cat = document.createElement("p");
+    cat.className = "detail-cat";
+    var swatch = document.createElement("span");
+    swatch.className = "swatch hatch-" + item.hatch;
+    swatch.style.setProperty("--swatch", item.swatch);
+    swatch.style.setProperty("--ink", item.ink);
+    swatch.setAttribute("aria-hidden", "true");
+    cat.appendChild(swatch);
+    var catText = item.category && item.type
+      ? item.category + " · " + item.type
+      : (item.category || item.type || "");
+    cat.appendChild(document.createTextNode(catText));
+    detailEl.appendChild(cat);
+
+    if (item.start && item.end) {
+      var when = item.start.getTime() === item.end.getTime()
+        ? formatLong(item.start)
+        : formatLong(item.start) + " – " + formatLong(item.end);
+      addField(detailEl, "When", when);
+    }
+    addField(detailEl, "Id", item.id);
+    addField(detailEl, "Hours per week", hoursLabel(item.h_per_week));
+    if (decimalText(item.hours) !== "" && decimalText(item.hours) !== decimalText(item.h_per_week)) {
+      addField(detailEl, "Hours", totalHoursLabel(item.hours));
+    }
+    addField(detailEl, "Estimate", item.est_source);
+    addField(detailEl, "Goal", item.goal);
+    addField(detailEl, "Depends on", dependLabel(item.depends_on));
+    addField(detailEl, "Cost", costLabel(item.cost));
+    addField(detailEl, "Source note", item.source_note);
+    addField(detailEl, "Notes", item.notes);
+    addField(detailEl, "Reason", item.reason);
+  }
+
+  function place(left, top) {
+    detailEl.hidden = false;
+    detailEl.style.left = "0px";
+    detailEl.style.top = "0px";
+    var rect = detailEl.getBoundingClientRect();
+    var x = left;
+    var y = top + 8;
+    if (x + rect.width > window.innerWidth - 8) x = Math.max(8, window.innerWidth - rect.width - 8);
+    if (y + rect.height > window.innerHeight - 8) y = Math.max(8, top - rect.height - 8);
+    detailEl.style.left = Math.max(8, x) + "px";
+    detailEl.style.top = Math.max(8, y) + "px";
+  }
+
+  function showItem(id, anchor) {
+    var item = itemsById.get(id);
+    if (!item || !anchor) return;
+    fillDetail(item);
+    var rect = anchor.getBoundingClientRect();
+    place(rect.left, rect.bottom);
+  }
+
+  function hideSoon() {
+    if (pinned) return;
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(function () {
+      if (!pinned) detailEl.hidden = true;
+    }, 140);
+  }
+
+  function unpin() {
+    pinned = null;
+    detailEl.hidden = true;
+    detailEl.classList.remove("is-pinned");
+  }
+
+  function fail(message) {
+    statusEl.textContent = message;
+    statusEl.classList.add("is-error");
+    yearEl.replaceChildren();
+    legendEl.replaceChildren();
+    if (asideEl) {
+      asideEl.replaceChildren();
+      asideEl.hidden = true;
+    }
+  }
+
+  function setPlan(data, tsvText) {
+    try {
+      render(compile(normalizeInput(data, tsvText)));
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
+  }
+
+  function readInjected() {
+    var injected = window.HORLOGIUM_PLAN;
+    if (typeof injected === "string") {
+      var trimmed = injected.trim();
+      if (trimmed.charAt(0) === "{" || trimmed.charAt(0) === "[") return JSON.parse(injected);
+      return injected;
+    }
+    if (injected && typeof injected === "object") return injected;
+    var node = document.getElementById("horlogium-plan");
+    if (node && node.textContent.trim()) return JSON.parse(node.textContent);
+    return null;
+  }
+
+  function planEndpoints(id) {
+    var enc = encodeURIComponent(id);
+    return {
+      jsonUrl: "/api/plan/" + enc + ".json",
+      tsvUrl: "/api/plan/" + enc + ".tsv"
+    };
+  }
+
+  function siblingUrl(url, fromExt, toExt) {
+    if (url.toLowerCase().slice(-fromExt.length) !== fromExt) return "";
+    return url.slice(0, -fromExt.length) + toExt;
+  }
+
+  function isPlanId(value) {
+    if (!value || /[\/\\?#]/.test(value)) return false;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false;
+    if (/\.(json|tsv)$/i.test(value)) return false;
+    if (value === "." || value === "..") return false;
+    return true;
+  }
+
+  function fetchText(url) {
+    return fetch(url, { cache: "no-store" }).then(function (res) {
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("Could not load the plan (" + res.status + ").");
+      return res.text();
+    });
+  }
+
+  function loadPair(jsonUrl, tsvUrl, planId) {
+    return Promise.all([
+      jsonUrl ? fetchText(jsonUrl) : Promise.resolve(null),
+      tsvUrl ? fetchText(tsvUrl) : Promise.resolve(null)
+    ]).then(function (parts) {
+      if (parts[0] == null && parts[1] == null) throw new Error("Could not load the plan.");
+      var json = parts[0] == null ? null : JSON.parse(parts[0]);
+      var merged = normalizeInput(json, parts[1]);
+      if (!merged.title && planId) merged.title = planId;
+      render(compile(merged));
+    });
+  }
+
+  function load() {
+    var params = new URLSearchParams(location.search);
+    var spec = params.get("plan");
+    if (spec && /^\s*javascript:/i.test(spec)) {
+      fail("The plan URL is not a plan.");
+      return;
+    }
+    var job;
+    if (spec && isPlanId(spec)) {
+      var ends = planEndpoints(spec);
+      job = loadPair(ends.jsonUrl, ends.tsvUrl, spec);
+    } else if (spec) {
+      var jsonUrl = "";
+      var tsvUrl = "";
+      var lower = spec.toLowerCase();
+      if (lower.slice(-5) === ".json") {
+        jsonUrl = spec;
+        tsvUrl = siblingUrl(spec, ".json", ".tsv");
+      } else if (lower.slice(-4) === ".tsv") {
+        tsvUrl = spec;
+        jsonUrl = siblingUrl(spec, ".tsv", ".json");
+      } else {
+        jsonUrl = spec;
+      }
+      job = loadPair(jsonUrl, tsvUrl, "");
+    } else {
+      var inline = null;
+      var inlineTsv = null;
+      try {
+        inline = readInjected();
+        if (typeof window.HORLOGIUM_TSV === "string") inlineTsv = window.HORLOGIUM_TSV;
+      } catch (err) {
+        fail("The injected plan is not valid JSON.");
+        return;
+      }
+      if (inline || inlineTsv) {
+        setPlan(inline, inlineTsv);
+        return;
+      }
+      job = loadPair(DEFAULT_JSON, DEFAULT_TSV, "");
+    }
+    job.catch(function (err) {
+      var message = err && err.message ? err.message : "Could not load the plan.";
+      if (!spec) message += " Open this page from a server so the fixture can load.";
+      fail(message);
+    });
+  }
+
+  function applyMode(mode, writeUrl) {
+    var eink = mode === "eink";
+    document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
+    modeButton.textContent = eink ? "Paper" : "Eink";
+    modeButton.setAttribute("aria-pressed", eink ? "true" : "false");
+    if (writeUrl) {
+      var url = new URL(location.href);
+      url.searchParams.set("mode", eink ? "eink" : "paper");
+      history.replaceState(null, "", url);
+    }
+  }
+
+  [yearEl, asideEl].forEach(function (root) {
+    if (!root) return;
+    root.addEventListener("pointerover", function (event) {
+      var el = event.target.closest("[data-item]");
+      if (!el || pinned) return;
+      window.clearTimeout(hideTimer);
+      showItem(el.dataset.item, el);
+    });
+    root.addEventListener("pointerout", function (event) {
+      if (pinned) return;
+      var el = event.target.closest("[data-item]");
+      if (!el) return;
+      var next = event.relatedTarget;
+      if (next && next.closest && (next.closest("[data-item]") === el || next.closest(".detail"))) return;
+      hideSoon();
+    });
+    root.addEventListener("click", function (event) {
+      var el = event.target.closest("[data-item]");
+      if (!el) return;
+      window.clearTimeout(hideTimer);
+      if (pinned === el.dataset.item) {
+        unpin();
+        return;
+      }
+      pinned = el.dataset.item;
+      detailEl.classList.add("is-pinned");
+      showItem(pinned, el);
+    });
+  });
+
+  detailEl.addEventListener("pointerenter", function () {
+    window.clearTimeout(hideTimer);
+  });
+  detailEl.addEventListener("pointerleave", hideSoon);
+
+  document.addEventListener("click", function (event) {
+    if (!pinned) return;
+    if (event.target.closest(".detail") || event.target.closest("[data-item]")) return;
+    unpin();
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") unpin();
+  });
+
+  modeButton.addEventListener("click", function () {
+    modeLocked = true;
+    var next = document.documentElement.getAttribute("data-mode") === "eink" ? "paper" : "eink";
+    applyMode(next, true);
+  });
+
+  document.getElementById("print-sheet").addEventListener("click", function () {
+    window.print();
+  });
+
+  var initial = new URLSearchParams(location.search).get("mode");
+  modeLocked = initial === "eink" || initial === "paper" || initial === "color";
+  applyMode(document.documentElement.getAttribute("data-mode"), false);
+  if (!modeLocked && window.matchMedia) {
+    var mq = window.matchMedia("(prefers-contrast: more), (monochrome)");
+    var onChange = function () {
+      if (!modeLocked) applyMode(mq.matches ? "eink" : "paper", false);
+    };
+    if (mq.addEventListener) mq.addEventListener("change", onChange);
+  }
+
+  window.Horlogium = {
+    setPlan: setPlan,
+    load: load
+  };
+
+  load();
+})();
