@@ -83,3 +83,18 @@ id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	sour
 Tabs, newlines, and backslashes in a value are escaped (`\\`, `\n`, `\t`).
 
 `.ics` is RFC 5545 text: all-day events, exclusive `DTEND`, recurring tasks as one event with an `RRULE` taken from the planner's `recur` text. `DTSTAMP` can be fixed with the `dtstamp` query parameter (`YYYYMMDDTHHMMSSZ`). The column contract and the RRULE table live in `core/plan_export.py`.
+
+## Budget ledger
+
+Purchases stay in the `purchase` table: integer minor units, a currency, and links to a category and/or a goal. A `budget` row is a non-negative cap in those same units. `month` is `YYYY-MM`, or null when the cap is not one calendar month. Spent against a goal cap is that goal's purchases. A category cap with no goal counts the category. A cap with neither counts every purchase in that currency. Setting the same scope again updates the amount. Creates and amount changes append an `oplog` row (`entity` `purchase` or `budget`).
+
+`user_version` 2 is that table plus `'budget'` in the oplog check. Older databases are rebuilt by `Store.init_schema` because SQLite will not alter a CHECK in place.
+
+`ledger.register(router)` mounts JSON routes. The handler reads `request.config.store`. Query values are lists. `GET` reads; `POST` writes.
+
+- `GET /api/ledger/purchases` — filter with `plan`, `category_id`, `goal_id`, `start`, `end`, `currency`, `month`
+- `POST /api/ledger/purchases` — record a purchase (`amount`, `date`, optional `currency`, `description`, `category_id`, `goal_id`)
+- `GET /api/ledger/totals` — the same purchase filters; sums per currency, category, goal, and month, never mixing currencies
+- `GET /api/ledger/budgets` — filter with `plan`, `category_id`, `goal_id`, `currency`, `month`
+- `POST /api/ledger/budgets` — set a cap (`amount`, optional `currency`, `category_id`, `goal_id`, `month`)
+- `GET /api/ledger/report` — each matching budget with `spent` and `remaining` (`amount - spent`)
