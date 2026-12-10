@@ -1,0 +1,205 @@
+{
+  "rows": [
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-01-05",
+      "end": "2026-01-05",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 1,
+      "title": "Outline the kit",
+      "type": "planning",
+      "start": "2026-01-05",
+      "end": "2026-01-05",
+      "hours": 4.0,
+      "notes": ""
+    },
+    {
+      "task_id": 3,
+      "title": "Checklist",
+      "type": "planning",
+      "start": "2026-01-05",
+      "end": "2026-01-05",
+      "hours": 2.0,
+      "notes": ""
+    },
+    {
+      "task_id": 2,
+      "title": "Build, phase; one",
+      "type": "sprint",
+      "start": "2026-01-06",
+      "end": "2026-01-09",
+      "hours": 24.0,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-01-12",
+      "end": "2026-01-12",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 6,
+      "title": "Write the blurb",
+      "type": "work",
+      "start": "2026-01-12",
+      "end": "2026-01-12",
+      "hours": 3.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-01-14",
+      "end": "2026-01-14",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-01-19",
+      "end": "2026-01-19",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-01-26",
+      "end": "2026-01-26",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-01-28",
+      "end": "2026-01-28",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 5,
+      "title": "Month end",
+      "type": "recurring",
+      "start": "2026-01-31",
+      "end": "2026-01-31",
+      "hours": 1.5,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-02-02",
+      "end": "2026-02-02",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-02-04",
+      "end": "2026-02-04",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-02-09",
+      "end": "2026-02-09",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-02-11",
+      "end": "2026-02-11",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-02-16",
+      "end": "2026-02-16",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-02-18",
+      "end": "2026-02-18",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 4,
+      "title": "Monday review",
+      "type": "recurring",
+      "start": "2026-02-23",
+      "end": "2026-02-23",
+      "hours": 1.0,
+      "notes": ""
+    },
+    {
+      "task_id": 7,
+      "title": "Café ping",
+      "type": "recurring",
+      "start": "2026-02-25",
+      "end": "2026-02-25",
+      "hours": 0.5,
+      "notes": ""
+    },
+    {
+      "task_id": 5,
+      "title": "Month end",
+      "type": "recurring",
+      "start": "2026-02-28",
+      "end": "2026-02-28",
+      "hours": 1.5,
+      "notes": ""
+    }
+  ],
+  "overload_weeks": [
+    {
+      "iso_week": "2026-W02",
+      "demand_hours": 31.0,
+      "capacity_hours": 24.0
+    }
+  ],
+  "unscheduled": [
+    {
+      "task_id": 8,
+      "title": "Rest block",
+      "type": "habit-reserved",
+      "reason": "out of scope"
+    },
+    {
+      "task_id": 9,
+      "title": "Too big",
+      "type": "work",
+      "reason": "insufficient capacity before horizon"
+    }
+  ]
+}
