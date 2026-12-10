@@ -1,0 +1,105 @@
+{
+  "draft": true,
+  "note": "Draft questions. Etienne's intake material may change them. Plain words; no formatting rules.",
+  "version": 1,
+  "questions": [
+    {
+      "id": "q01",
+      "text": "What should be true a year from now?",
+      "hint": "A sentence or two is plenty. Messy is fine.",
+      "example": "I make some money from my own work and I feel strong and rested.",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q02",
+      "text": "Which parts of your life do you want to work on?",
+      "hint": "Just words, any number. Each one becomes a tag you can use later.",
+      "example": "health, work, art, music, business, adventure",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q03",
+      "text": "What are your goals for {category}?",
+      "hint": "One to five. Vague is fine.",
+      "example": "Train more steadily.",
+      "repeat_per_category": true
+    },
+    {
+      "id": "q04",
+      "text": "What do you want to do for {category}?",
+      "hint": "One thought per line, any order. Big or small.",
+      "example": "Get blood work done\nPlan the next workout block",
+      "repeat_per_category": true
+    },
+    {
+      "id": "q05",
+      "text": "What is already fixed on the calendar?",
+      "hint": "Trips, birthdays, deadlines, appointments. Dates if you know them.",
+      "example": "France trip, late May",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q06",
+      "text": "What repeats every week?",
+      "hint": "Job, practice, workouts, chores.",
+      "example": "Band practice Wednesday night",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q07",
+      "text": "What does a normal day look like?",
+      "hint": "Say winter and summer if they differ.",
+      "example": "Up at 7, work from 8:45, workout at lunch.",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q08",
+      "text": "How many hours a week can you really give all this?",
+      "hint": "A guess is fine. Be honest, not hopeful.",
+      "example": "About 15",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q09",
+      "text": "Have you done something like this before? How long did it take?",
+      "hint": "Past projects help guess how long new ones take.",
+      "example": "A website for Hyphi Market took 33 days.",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q10",
+      "text": "What will you need to buy?",
+      "hint": "Rough prices are fine. Skip what you don't know.",
+      "example": "Tires, about $1,000",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q11",
+      "text": "What is stuck, or not yet decided?",
+      "hint": "These become things to think through first.",
+      "example": "What should the next workout plan be?",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q12",
+      "text": "If only one thing works out this year, what is it?",
+      "hint": "One line.",
+      "example": "",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q13",
+      "text": "What are you choosing not to do this year?",
+      "hint": "Saying no helps the plan fit.",
+      "example": "",
+      "repeat_per_category": false
+    },
+    {
+      "id": "q14",
+      "text": "Anything else on your mind?",
+      "hint": "Dump it here. We sort it later.",
+      "example": "",
+      "repeat_per_category": false
+    }
+  ]
+}
