@@ -1,0 +1,23 @@
+[
+  {
+    "id": "who",
+    "text": "Who is this memory about?",
+    "hint": "Name the person, people, or place at the centre of it.",
+    "example": "My grandmother, in her kitchen.",
+    "repeat_per_category": false
+  },
+  {
+    "id": "when",
+    "text": "When did this happen?",
+    "hint": "A date, a season, or a rough period is fine.",
+    "example": "Summer, around 1998.",
+    "repeat_per_category": false
+  },
+  {
+    "id": "details",
+    "text": "What details do you remember most clearly?",
+    "hint": "Sounds, smells, words that were said, small objects.",
+    "example": "The smell of bread and the radio playing.",
+    "repeat_per_category": true
+  }
+]
