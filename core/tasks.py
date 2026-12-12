@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +50,9 @@ _TASK_FIELDS = frozenset(
         "kind",
         "wait_days",
         "recur_rule",
+        "depends_on",
+        "wait_text",
+        "goal_rank",
         "start",
         "end",
     }
@@ -67,6 +71,9 @@ _TASK_NULLABLE = frozenset(
         "kind",
         "wait_days",
         "recur_rule",
+        "depends_on",
+        "wait_text",
+        "goal_rank",
         "start",
         "end",
     }
@@ -121,6 +128,9 @@ class Task:
     kind: str | None
     wait_days: int | None
     recur_rule: str | None
+    depends_on: tuple[int, ...]
+    wait_text: str | None
+    goal_rank: int | None
     start: str | None
     end: str | None
     created_at: str
@@ -210,6 +220,12 @@ class Store:
             self.conn.execute("ALTER TABLE task ADD COLUMN wait_days INTEGER")
         if "recur_rule" not in have:
             self.conn.execute("ALTER TABLE task ADD COLUMN recur_rule TEXT")
+        if "depends_on" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN depends_on TEXT")
+        if "wait_text" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN wait_text TEXT")
+        if "goal_rank" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN goal_rank INTEGER")
 
     def close(self) -> None:
         self.conn.close()
@@ -332,6 +348,9 @@ class Store:
         kind: str | None = None,
         wait_days: int | None = None,
         recur_rule: str | dict[str, Any] | None = None,
+        depends_on: Any = None,
+        wait_text: str | None = None,
+        goal_rank: int | None = None,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -365,6 +384,9 @@ class Store:
                     "kind": _wait_kind(kind),
                     "wait_days": wait_days,
                     "recur_rule": _recur_rule_text(recur_rule),
+                    "depends_on": _dump_depends(depends_on),
+                    "wait_text": _clean_wait_text(wait_text),
+                    "goal_rank": _clean_goal_rank(goal_rank),
                     "start": start,
                     "end": end,
                 },
@@ -406,6 +428,12 @@ class Store:
             data["kind"] = _wait_kind(data["kind"])
         if "recur_rule" in data:
             data["recur_rule"] = _recur_rule_text(data["recur_rule"])
+        if "depends_on" in data:
+            data["depends_on"] = _dump_depends(data["depends_on"])
+        if "wait_text" in data:
+            data["wait_text"] = _clean_wait_text(data["wait_text"])
+        if "goal_rank" in data:
+            data["goal_rank"] = _clean_goal_rank(data["goal_rank"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -823,7 +851,64 @@ def _quote(name: str) -> str:
 
 def _from_row(cls: type[T], row: sqlite3.Row) -> T:
     data = {name: row[name] for name in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+    if cls is Task:
+        data["depends_on"] = _load_depends(data.get("depends_on"))
     return cls(**data)
+
+
+def _dump_depends(value: Any) -> str | None:
+    """Store depends_on as a sorted JSON array, or null when empty."""
+
+    ids = _depends_ids(value)
+    if not ids:
+        return None
+    return json.dumps(ids, separators=(",", ":"))
+
+
+def _load_depends(value: Any) -> tuple[int, ...]:
+    return tuple(_depends_ids(value))
+
+
+def _depends_ids(value: Any) -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError("depends_on must be a list of task ids") from exc
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError("depends_on must be a list of task ids")
+    found: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError("depends_on must be a list of task ids")
+        if item not in found:
+            found.append(item)
+    found.sort()
+    return found
+
+
+def _clean_wait_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("wait_text must be a string or null")
+    text = value.strip()
+    return text or None
+
+
+def _clean_goal_rank(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("goal_rank must be a positive integer or null")
+    return value
 
 
 def _changes(

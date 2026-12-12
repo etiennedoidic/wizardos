@@ -53,10 +53,11 @@ Column            Meaning
                   value, ``sprint_days`` when a sprint length supplies the
                   minutes, or the estimate spell). Empty when there is none.
 ``goal``          Goal name, or empty when the task has none.
-``depends_on``    Comma-separated task ids, ascending, no spaces. The parent
-                  id when that parent is in this plan, plus, for a sprint,
-                  the planning tasks that gate it. Empty when there are none.
-                  A parent id that is not in the plan is omitted.
+``depends_on``    Comma-separated task ids, ascending, no spaces. Explicit
+                  ``depends_on`` ids that are in this plan, the parent id
+                  when that parent is in this plan, plus, for a sprint, the
+                  planning tasks that gate it. Empty when there are none.
+                  An id that is not in the plan is omitted.
 ``cost``          Sum of linked ``purchase.amount`` values (integer minor
                   units, cents when the currency is USD). A task with a goal
                   is linked to purchases with that ``goal_id``. A task with
@@ -389,6 +390,10 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "kind": task.kind,
         "wait_days": task.wait_days,
         "recur_rule": task.recur_rule,
+        "category_id": task.category_id,
+        "depends_on": list(task.depends_on),
+        "wait_text": task.wait_text,
+        "goal_rank": task.goal_rank,
     }
 
 
@@ -437,6 +442,9 @@ def _est_source(task: Task, past_durations: str | None) -> str:
 
 def _depends_on(task: Task, by_id: Mapping[int, Task]) -> tuple[int, ...]:
     found: set[int] = set()
+    for dep in task.depends_on:
+        if dep in by_id:
+            found.add(dep)
     if task.parent_id is not None and task.parent_id in by_id:
         found.add(task.parent_id)
     if task.type == "sprint":
