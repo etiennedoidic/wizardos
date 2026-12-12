@@ -34,6 +34,18 @@ If the unix user already exists (a renter with SSH, or you re-running):
 ./scripts/wizard-layout.sh --role renter
 ```
 
+## Grimoire inbox
+
+`POST /api/inbox` keeps whatever arrives. It does not need a model (`WOS_AI=off` is fine).
+
+* Text (`text/plain`, a JSON object `{"text": "..."}`, or a form field `text`) is stored as a human-authored grimoire note in the `inbox` chapter: `$WOS_DATA/grimoire/inbox/<id>.md`.
+* Any other body — a raw file of any content type, or each part of a `multipart/form-data` upload — is stored as a blob in `$WOS_DATA/inbox/` plus a small note in that same chapter. The original filename, content type, size, sha256, id, and received time are kept.
+* Empty bodies, odd encodings, and unknown types are kept. The only rejection is a body larger than `WOS_INBOX_MAX_BYTES` (default 50 MiB), which returns HTTP 413 and names that limit. The server will not read more than `WOS_MAX_BODY` (default 50 MiB) either.
+
+`GET /api/inbox` lists items newest first. `limit` is optional. `GET /api/inbox/{id}` returns one item; a file downloads as the original bytes.
+
+A client uses the host URL only (`ServerConfig.host_url`, or `WOS_URL`, or `http://127.0.0.1:$WOS_PORT`). It does not read the inbox files itself.
+
 ## Hosting without WizardOS
 
 Use `friendly-hosting/` on its own. Defaults there are `~/srv` (private)

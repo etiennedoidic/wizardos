@@ -9,14 +9,16 @@ Binds to 127.0.0.1 only. Static pages are the source tree, not instance data:
 ``WOS_ROOT`` selects the directory that contains ``shell`` and ``apps``.
 ``WOS_SHELL`` and ``WOS_APPS`` override each tree. Instance data is
 ``WOS_DATA`` (default ``~/wos/data``), created on startup. The listen port is
-``WOS_PORT`` (default 8733).
+``WOS_PORT`` (default 8733). ``WOS_MAX_BODY`` is the largest request body the
+server will read (default 50 MiB, the same default as the inbox). The host
+URL is :attr:`ServerConfig.host_url` (``http://127.0.0.1:<port>``).
 
 Other cores plug in by defining ``register(router)`` in
-``wizardos.core.grimoire``, ``wizardos.core.seance``, or
-``wizardos.core.horlogium``. Extra modules can be named in ``WOS_PLUGINS``
-(comma-separated). A handler receives a :class:`Request` and returns a dict,
-a ``(status, payload)`` pair, or a :class:`Response`. Raise :class:`HTTPError`
-for a JSON error.
+``wizardos.core.grimoire``, ``wizardos.core.inbox``,
+``wizardos.core.seance``, or ``wizardos.core.horlogium``. Extra modules can
+be named in ``WOS_PLUGINS`` (comma-separated). A handler receives a
+:class:`Request` and returns a dict, a ``(status, payload)`` pair, or a
+:class:`Response`. Raise :class:`HTTPError` for a JSON error.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ LOG = logging.getLogger("wizardos.server")
 
 CORE_PLUGINS = (
     "wizardos.core.grimoire",
+    "wizardos.core.inbox",
     "wizardos.core.seance",
     "wizardos.core.horlogium",
 )
@@ -187,6 +190,13 @@ class ServerConfig:
         self.plugins = tuple(plugins)
         self.bound_port = None
 
+    @property
+    def host_url(self):
+        """``http://127.0.0.1:<bound port>``. Clients use this and do not keep their own copy of the data."""
+
+        port = self.bound_port if self.bound_port is not None else self.port
+        return f"http://{self.host}:{port}"
+
     @classmethod
     def from_env(cls, environ=None):
         env = os.environ if environ is None else environ
@@ -201,6 +211,7 @@ class ServerConfig:
             data,
             shell,
             apps,
+            max_body=_max_body(env),
             plugins=_plugin_names(env),
         )
 
@@ -668,6 +679,27 @@ def _env_path(env, key):
     if raw is None or raw == "":
         return None
     return Path(raw).expanduser()
+
+
+def _max_body(env):
+    """Return ``WOS_MAX_BODY`` or 50 MiB.
+
+    50 MiB matches the inbox default (``WOS_INBOX_MAX_BYTES``) so a file the
+    inbox is willing to keep is not rejected by the server first.
+    """
+
+    raw = env.get("WOS_MAX_BODY", "")
+    if raw is None or str(raw).strip() == "":
+        return 50 * 1024 * 1024
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"WOS_MAX_BODY must be a non-negative integer, got {raw!r}"
+        ) from None
+    if value < 0:
+        raise ValueError(f"WOS_MAX_BODY must be a non-negative integer, got {raw!r}")
+    return value
 
 
 def _port(env):
