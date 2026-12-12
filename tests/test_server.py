@@ -353,6 +353,70 @@ class PluginTests(unittest.TestCase):
         self.assertTrue((root / "data").is_dir())
 
 
+class RouterPatternTests(unittest.TestCase):
+    """``{name}`` stays one segment. ``{path*}`` takes the rest. First match wins."""
+
+    def test_single_segment_routes_do_not_swallow_extra_pieces(self):
+        router = Router()
+        router.add("GET", "/api/grimoire/search", lambda request: {"kind": "search"})
+        router.add("GET", "/api/grimoire/{id}", lambda request: {"kind": "id", "id": request.params["id"]})
+        router.add("GET", "/api/echo/{name}", lambda request: {"name": request.params["name"]})
+        router.add("POST", "/api/chapters/move", lambda request: {"kind": "move"})
+        router.add("GET", "/api/chapters", lambda request: {"kind": "tree"})
+        router.add("GET", "/api/chapters/{path*}", lambda request: {"path": request.params["path"]})
+        router.add("PUT", "/api/chapters/{path*}", lambda request: {"wrote": request.params["path"]})
+
+        handler, params = router.lookup("GET", ["api", "grimoire", "search"])
+        self.assertEqual(handler(_request_for(params))["kind"], "search")
+
+        handler, params = router.lookup("GET", ["api", "grimoire", "spell-1"])
+        self.assertEqual(params, {"id": "spell-1"})
+        self.assertEqual(handler(_request_for(params))["kind"], "id")
+
+        with self.assertRaises(HTTPError) as missing:
+            router.lookup("GET", ["api", "grimoire", "spell-1", "extra"])
+        self.assertEqual(missing.exception.status, 404)
+
+        handler, params = router.lookup("GET", ["api", "echo", "ada"])
+        self.assertEqual(params, {"name": "ada"})
+        with self.assertRaises(HTTPError) as extra:
+            router.lookup("GET", ["api", "echo", "ada", "more"])
+        self.assertEqual(extra.exception.status, 404)
+
+        handler, params = router.lookup("GET", ["api", "chapters"])
+        self.assertEqual(handler(_request_for(params))["kind"], "tree")
+        handler, params = router.lookup("GET", ["api", "chapters", "inbox", "sub", "note.md"])
+        self.assertEqual(params["path"], "inbox/sub/note.md")
+        handler, params = router.lookup("PUT", ["api", "chapters", "lore", "fire.md"])
+        self.assertEqual(params["path"], "lore/fire.md")
+        handler, params = router.lookup("POST", ["api", "chapters", "move"])
+        self.assertEqual(handler(_request_for(params))["kind"], "move")
+
+        with self.assertRaises(HTTPError) as wrong:
+            router.lookup("POST", ["api", "chapters", "inbox", "note.md"])
+        self.assertEqual(wrong.exception.status, 405)
+        self.assertIn("GET", wrong.exception.headers["Allow"])
+        self.assertIn("PUT", wrong.exception.headers["Allow"])
+
+    def test_rest_capture_must_be_the_last_piece(self):
+        router = Router()
+        with self.assertRaises(ValueError):
+            router.add("GET", "/api/{path*}/file.md", lambda request: {})
+        with self.assertRaises(ValueError):
+            router.add("GET", "/api/chapters/{*}", lambda request: {})
+        with self.assertRaises(ValueError):
+            router.add("GET", "/api/chapters/{path**}", lambda request: {})
+
+
+class _Params:
+    def __init__(self, params):
+        self.params = params
+
+
+def _request_for(params):
+    return _Params(params)
+
+
 def _header(headers, name):
     for key, value in headers.items():
         if key.lower() == name.lower():

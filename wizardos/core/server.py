@@ -15,7 +15,8 @@ URL is :attr:`ServerConfig.host_url` (``http://127.0.0.1:<port>``).
 
 Other cores plug in by defining ``register(router)`` in
 ``wizardos.core.grimoire``, ``wizardos.core.inbox``,
-``wizardos.core.seance``, or ``wizardos.core.horlogium``. Extra modules can
+``wizardos.core.chapters``, ``wizardos.core.seance``, or
+``wizardos.core.horlogium``. Extra modules can
 be named in ``WOS_PLUGINS`` (comma-separated). A handler receives a
 :class:`Request` and returns a dict, a ``(status, payload)`` pair, or a
 :class:`Response`. Raise :class:`HTTPError` for a JSON error.
@@ -38,6 +39,7 @@ LOG = logging.getLogger("wizardos.server")
 CORE_PLUGINS = (
     "wizardos.core.grimoire",
     "wizardos.core.inbox",
+    "wizardos.core.chapters",
     "wizardos.core.seance",
     "wizardos.core.horlogium",
 )
@@ -122,8 +124,11 @@ class Request:
 class Router:
     """Map ``METHOD /api/...`` patterns onto handlers. First match wins.
 
-    ``/api/notes/{note_id}`` captures one path segment. Patterns are absolute
-    and must live under ``/api/``.
+    ``/api/notes/{note_id}`` captures one path segment and does not consume
+    a longer path. ``/api/chapters/{path*}`` captures the rest of the path
+    (one or more segments, joined with ``/``). A ``{name*}`` capture is only
+    valid as the last piece of a pattern. Register a fixed route before a
+    wildcard that could match the same request.
     """
 
     def __init__(self):
@@ -139,6 +144,9 @@ class Router:
         if key in self._keys:
             raise ValueError(f"route already registered: {method} {pattern}")
         compiled = tuple(_compile_segment(piece, pattern) for piece in pattern.split("/") if piece)
+        for index, (kind, _name) in enumerate(compiled):
+            if kind == "rest" and index != len(compiled) - 1:
+                raise ValueError(f"bad pattern: {pattern}")
         self._keys.add(key)
         self._routes.append((method, compiled, handler))
         return handler
@@ -164,17 +172,10 @@ class Router:
 
     def _match(self, method, parts):
         for route_method, compiled, handler in tuple(self._routes):
-            if route_method != method or len(compiled) != len(parts):
+            if route_method != method:
                 continue
-            params = {}
-            matched = True
-            for got, (kind, value) in zip(parts, compiled):
-                if kind == "param":
-                    params[value] = got
-                elif got != value:
-                    matched = False
-                    break
-            if matched:
+            params = _bind(compiled, parts)
+            if params is not None:
                 return handler, params
         return None
 
@@ -640,6 +641,11 @@ def _normalize_pattern(pattern):
 def _compile_segment(piece, pattern):
     if piece.startswith("{") and piece.endswith("}"):
         name = piece[1:-1]
+        if name.endswith("*"):
+            bare = name[:-1]
+            if not bare or not PARAM_NAME.fullmatch(bare):
+                raise ValueError(f"bad pattern: {pattern}")
+            return ("rest", bare)
         if not PARAM_NAME.fullmatch(name):
             raise ValueError(f"bad pattern: {pattern}")
         return ("param", name)
@@ -648,13 +654,40 @@ def _compile_segment(piece, pattern):
     return ("lit", piece)
 
 
+def _bind(compiled, parts):
+    """Return captured params, or None when ``parts`` does not fit ``compiled``.
+
+    ``param`` takes one segment. ``rest`` (a ``{name*}`` piece) takes every
+    remaining segment and must be last. A pattern with no ``rest`` still
+    matches only when the segment counts are equal, so ``{id}`` does not
+    swallow extra path pieces.
+    """
+
+    params = {}
+    index = 0
+    total = len(parts)
+    for kind, value in compiled:
+        if kind == "rest":
+            if index >= total:
+                return None
+            params[value] = "/".join(parts[index:])
+            index = total
+        elif kind == "param":
+            if index >= total:
+                return None
+            params[value] = parts[index]
+            index += 1
+        elif index >= total or parts[index] != value:
+            return None
+        else:
+            index += 1
+    if index != total:
+        return None
+    return params
+
+
 def _fits(compiled, parts):
-    if len(compiled) != len(parts):
-        return False
-    for got, (kind, value) in zip(parts, compiled):
-        if kind == "lit" and got != value:
-            return False
-    return True
+    return _bind(compiled, parts) is not None
 
 
 def _content_type(name):
