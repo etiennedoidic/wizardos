@@ -91,11 +91,28 @@ or `\t`. Other characters are copied through. When both files load, the
 TSV supplies the sheet and the JSON supplies `notes`, `unscheduled`,
 and `overload_weeks`.
 
-The sheet runs one year from the earliest scheduled day (or from
-`start`, when a caller passes one). The grid still begins on the Monday
-of that week. `?mode=eink` is black and white. `?mode=paper` forces
-colour. With no mode, the page follows `prefers-contrast: more` and
-`monochrome`. Print is one landscape page; the side list stays off that page.
+The sheet is 365 days from the earliest scheduled day (or from `start`,
+when a caller passes one). The last day is that start plus 364 days, so
+a plan that begins on 11 December 2026 runs through 10 December 2027.
+The header is `Dec 11 2026 → Dec 10 2027`. This is not a
+January–December calendar. In a leap year the span is still 364 days
+after the start (1 Jan 2024 ends 30 Dec 2024), not the day before the
+anniversary.
+
+Every month label carries the year: `Dec 2026`, `Jan 2027`, and so on.
+The first day of the new year is marked with a double rule and a double
+underline. That mark is black on white in eink; it does not depend on
+colour. The grid begins on the Monday of the week that contains the
+plan start, so the first month on the sheet is the plan’s start month.
+Leading days of that week are blank when they fall before the start.
+
+Those label rules are `format_day`, `format_span`, `format_month_label`,
+and `plan_last_day` in `wizardos/core/horlogium.py`. `year.js` copies
+them. The Python tests check a span that crosses the year end.
+
+`?mode=eink` is black and white. `?mode=paper` forces colour. With no
+mode, the page follows `prefers-contrast: more` and `monochrome`. Print
+is one landscape page; the side list stays off that page.
 
 Check the fixture with:
 

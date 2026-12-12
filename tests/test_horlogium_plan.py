@@ -2,12 +2,23 @@
 
 import json
 import re
+import sys
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_EVEN
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from wizardos.core.horlogium import (  # noqa: E402
+    format_month_label,
+    format_span,
+    month_labels,
+    plan_last_day,
+)
+
 UI = ROOT / "apps" / "horlogium" / "ui"
 FIXTURE_JSON = UI / "fixtures" / "plan.json"
 FIXTURE_TSV = UI / "fixtures" / "plan.tsv"
@@ -185,6 +196,50 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
             {(row["task_id"], row["start"]) for row in self.plan["rows"]},
             {(int(row["id"]), row["start"]) for row in self.tsv_rows},
         )
+
+    def test_span_label_crosses_the_year(self):
+        start = date(2026, 12, 11)
+        last = plan_last_day(start)
+        self.assertEqual(last, date(2027, 12, 10))
+        self.assertEqual((last - start).days, 364)
+        self.assertEqual(format_span(start), "Dec 11 2026 → Dec 10 2027")
+        labels = month_labels(start)
+        self.assertEqual(labels[0], "Dec 2026")
+        self.assertEqual(labels[1], "Jan 2027")
+        self.assertEqual(labels[-1], "Dec 2027")
+        self.assertEqual(len(labels), 13)
+        self.assertNotEqual(labels[0][:3], "Jan")
+        # 365 inclusive days, not the anniversary horizon (31 Dec in a leap year).
+        leap = date(2024, 1, 1)
+        self.assertEqual(plan_last_day(leap), date(2024, 12, 30))
+        self.assertEqual(format_span(leap), "Jan 1 2024 → Dec 30 2024")
+        self.assertEqual(month_labels(leap)[0], "Jan 2024")
+        self.assertEqual(month_labels(leap)[-1], "Dec 2024")
+        self.assertEqual(format_month_label(2026, 12), "Dec 2026")
+        self.assertEqual(format_month_label(2027, 1), "Jan 2027")
+
+    def test_fixture_starts_on_intake_and_crosses_the_year(self):
+        starts = [date.fromisoformat(row["start"]) for row in self.tsv_rows]
+        ends = [date.fromisoformat(row["end"]) for row in self.tsv_rows]
+        self.assertEqual(min(starts), date(2026, 12, 11))
+        self.assertEqual(max(ends), plan_last_day(date(2026, 12, 11)))
+        self.assertTrue(
+            any(start.year == 2026 and end.year == 2027 for start, end in zip(starts, ends))
+        )
+        self.assertLess(date(2027, 1, 1), max(ends))
+
+    def test_year_js_uses_the_same_span_rules(self):
+        js = (UI / "year.js").read_text(encoding="utf-8")
+        css = (UI / "year.css").read_text(encoding="utf-8")
+        self.assertIn("addDays(rangeStart, 364)", js)
+        self.assertIn("function formatMonthLabel", js)
+        self.assertIn("→", js)
+        self.assertNotIn("function addYears", js)
+        self.assertIn("is-year", js)
+        self.assertIn("data-year-boundary", js)
+        self.assertIn(".day.is-year", css)
+        self.assertIn("underline double", css)
+        self.assertIn("3px double", css)
 
     def test_page_uses_relative_assets_and_plan_endpoints(self):
         html = (UI / "year.html").read_text(encoding="utf-8")

@@ -166,7 +166,7 @@ h1 {
 }
 
 .year {
-  min-width: 64rem;
+  min-width: 78rem;
   border-top: 1px solid var(--line-strong);
   border-left: 1px solid var(--line-strong);
 }
@@ -269,10 +269,21 @@ html:not([data-mode]) .day.is-beyond {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.62rem;
+  font-size: 0.56rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Year boundary: a double rule and a double underline. Both are black
+   on white in eink, so the change of year is not a colour cue. */
+.day.is-year {
+  border-left: 3px double var(--line-strong);
+}
+
+.day.is-year .mon {
+  text-decoration: underline double;
+  text-underline-offset: 0.12em;
 }
 
 .marks {
@@ -638,8 +649,17 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
 
   .dow { flex: 0 0 auto; }
   .dow span,
-  .num,
-  .mon { font-size: 6.5pt; }
+  .num { font-size: 6.5pt; }
+
+  .mon {
+    font-size: 5pt;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .day.is-year {
+    border-left: 0.45mm double #000;
+  }
 
   .gridrow {
     flex: 1 1 0;

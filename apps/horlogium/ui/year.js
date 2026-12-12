@@ -1,7 +1,12 @@
 /* Horlogium year view.
    ?plan=<id> loads /api/plan/<id>.json and /api/plan/<id>.tsv.
    Otherwise window.HORLOGIUM_PLAN / #horlogium-plan, then the fixture pair
-   fixtures/plan.json and fixtures/plan.tsv. See README.md. */
+   fixtures/plan.json and fixtures/plan.tsv. See README.md.
+
+   The sheet is 365 days from the plan start (last day = start + 364).
+   Header and month labels match wizardos/core/horlogium.py:
+   format_span → "Dec 11 2026 → Dec 10 2027", format_month_label → "Dec 2026".
+   The first in-range day of a new year is a year boundary (class is-year). */
 (function () {
   "use strict";
 
@@ -71,15 +76,6 @@
     return next;
   }
 
-  function addYears(date, n) {
-    var y = date.getFullYear() + n;
-    var m = date.getMonth();
-    var day = date.getDate();
-    var next = new Date(y, m, day);
-    if (next.getMonth() !== m) return new Date(y, m + 1, 0);
-    return next;
-  }
-
   function daysBetween(a, b) {
     var utc = function (date) {
       return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
@@ -106,6 +102,20 @@
 
   function formatShort(date) {
     return date.getDate() + " " + MONTHS_SHORT[date.getMonth()] + " " + date.getFullYear();
+  }
+
+  /* Header day, month-first, matching horlogium.format_day. */
+  function formatDay(date) {
+    return MONTHS_SHORT[date.getMonth()] + " " + date.getDate() + " " + date.getFullYear();
+  }
+
+  function formatSpan(start, end) {
+    return formatDay(start) + " → " + formatDay(end);
+  }
+
+  /* Every month, including the first. Matching horlogium.format_month_label. */
+  function formatMonthLabel(date) {
+    return MONTHS_SHORT[date.getMonth()] + " " + date.getFullYear();
   }
 
   function unescapeTsv(value) {
@@ -321,8 +331,8 @@
         overload: plan.overload || []
       };
     }
-    var rangeEnd = addYears(rangeStart, 1);
-    var lastDay = addDays(rangeEnd, -1);
+    /* 365 days inclusive, from the plan start month. Not January–December. */
+    var lastDay = addDays(rangeStart, 364);
     var gridStart = mondayOnOrBefore(rangeStart);
     var count = daysBetween(gridStart, lastDay) + 1;
     var remainder = count % COLS;
@@ -335,15 +345,14 @@
     var prevInRange = null;
     for (var i = 0; i < count; i += 1) {
       var date = addDays(gridStart, i);
-      var inRange = date >= rangeStart && date < rangeEnd;
+      var inRange = date >= rangeStart && date <= lastDay;
       var monthLabel = "";
+      var yearBoundary = false;
       if (inRange) {
-        var yearChanged = !prevInRange || date.getFullYear() !== prevInRange.getFullYear();
+        var yearChanged = !!(prevInRange && date.getFullYear() !== prevInRange.getFullYear());
         var monthChanged = !prevInRange || date.getMonth() !== prevInRange.getMonth() || yearChanged;
-        if (monthChanged) {
-          monthLabel = MONTHS_SHORT[date.getMonth()];
-          if (yearChanged) monthLabel += " ’" + String(date.getFullYear()).slice(2);
-        }
+        if (monthChanged) monthLabel = formatMonthLabel(date);
+        yearBoundary = yearChanged;
         prevInRange = date;
       }
       cells.push({
@@ -352,7 +361,8 @@
         inRange: inRange,
         before: date < rangeStart,
         today: inRange && date.getTime() === today.getTime(),
-        monthLabel: monthLabel
+        monthLabel: monthLabel,
+        yearBoundary: yearBoundary
       });
     }
 
@@ -539,8 +549,8 @@
       renderAside(model);
       return;
     }
-    rangeEl.textContent = formatLong(model.start) + " – " + formatLong(model.last);
-    yearEl.setAttribute("aria-label", "Year from " + formatLong(model.start) + " to " + formatLong(model.last));
+    rangeEl.textContent = formatSpan(model.start, model.last);
+    yearEl.setAttribute("aria-label", "Plan from " + formatSpan(model.start, model.last));
 
     var counts = model.barCount + (model.barCount === 1 ? " bar" : " bars");
     counts += " · " + model.markCount + (model.markCount === 1 ? " mark" : " marks");
@@ -595,6 +605,10 @@
       if (!cell.inRange) day.classList.add(cell.before ? "is-before" : "is-beyond");
       if (cell.today) day.classList.add("is-today");
       if (cell.monthLabel) day.classList.add("is-month");
+      if (cell.yearBoundary) {
+        day.classList.add("is-year");
+        day.setAttribute("data-year-boundary", String(cell.date.getFullYear()));
+      }
       day.dataset.date = cell.iso;
       var head = document.createElement("div");
       head.className = "dayhead";
