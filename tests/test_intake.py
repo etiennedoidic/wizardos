@@ -9,8 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.grimoire import Grimoire, parse_note
-from wizardos.core.intake import (
+from core.grimoire import Grimoire, parse_note
+from core.intake import (
     API_PREFIX,
     KIND_ANSWER,
     KIND_FINISH,
@@ -21,7 +21,7 @@ from wizardos.core.intake import (
 
 
 class _Config:
-    """Stand-in for ``wizardos.core.server.ServerConfig`` (data_dir only)."""
+    """Stand-in for ``core.server.ServerConfig`` (data_dir only)."""
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -52,7 +52,7 @@ class _FakeRouter:
     """Minimal ``Router.add`` / lookup used by ``register(router)``.
 
     Patterns must sit under ``/api/``. ``{name}`` captures one segment.
-    Same contract as ``wizardos.core.server.Router`` (PR #6) and the
+    Same contract as ``core.server.Router`` (PR #6) and the
     grimoire tests. This module is not a copy of the server.
     """
 
@@ -428,7 +428,7 @@ class FinishTest(IntakeApiTest):
         answer_ids = [item["id"] for item in before["answers"]]
         self.assertEqual(answer_ids, ["intake.sess-1.q-one", "intake.sess-1.q-two"])
 
-        with mock.patch("wizardos.core.intake._utc_date", return_value="2026-12-10"):
+        with mock.patch("core.intake._utc_date", return_value="2026-12-10"):
             status, note = self.call("POST", "/api/intake/sess-1/finish")
         self.assertEqual(status, 200)
         self.assertEqual(note["id"], "intake-2026-12-10")
@@ -470,7 +470,7 @@ class FinishTest(IntakeApiTest):
 
     def test_second_finish_is_409_and_keeps_links(self) -> None:
         self.call("PUT", "/api/intake/sess-1/q-one", {"body": "yes"})
-        with mock.patch("wizardos.core.intake._utc_date", return_value="2026-12-10"):
+        with mock.patch("core.intake._utc_date", return_value="2026-12-10"):
             first = self.call("POST", "/api/intake/sess-1/finish")[1]
             status, conflict = self.call("POST", "/api/intake/sess-1/finish")
         self.assertEqual(status, 409)
@@ -479,7 +479,7 @@ class FinishTest(IntakeApiTest):
         self.assertEqual(self.store().get(first["id"]).links, ("intake.sess-1.q-one",))
 
     def test_finish_empty_session_has_no_answer_links(self) -> None:
-        with mock.patch("wizardos.core.intake._utc_date", return_value="2026-12-10"):
+        with mock.patch("core.intake._utc_date", return_value="2026-12-10"):
             status, note = self.call("POST", "/api/intake/empty-1/finish")
         self.assertEqual(status, 200)
         self.assertEqual(note["id"], "intake-2026-12-10")
@@ -494,7 +494,7 @@ class FinishTest(IntakeApiTest):
         self.assertEqual(view["progress"]["finish_id"], "intake-2026-12-10")
 
     def test_same_day_other_session_conflicts_on_the_date_id(self) -> None:
-        with mock.patch("wizardos.core.intake._utc_date", return_value="2026-12-10"):
+        with mock.patch("core.intake._utc_date", return_value="2026-12-10"):
             first = self.call("POST", "/api/intake/sess-1/finish")[1]
             status, conflict = self.call("POST", "/api/intake/sess-2/finish")
         self.assertEqual(status, 409)

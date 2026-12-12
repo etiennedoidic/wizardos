@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     INDEX_FILENAME,
     ConflictError,
     ForbiddenError,
@@ -464,7 +464,7 @@ class Fts5UnavailableTest(unittest.TestCase):
             )
             real = sqlite3.connect
             with mock.patch(
-                "wizardos.core.grimoire.sqlite3.connect",
+                "core.grimoire.sqlite3.connect",
                 side_effect=_connect_without_fts5(real),
             ):
                 with self.assertRaises(SearchUnavailableError) as caught:
@@ -489,7 +489,7 @@ class Fts5UnavailableTest(unittest.TestCase):
             store.update("human-note", 1, author="human", body="version two")
             real = sqlite3.connect
             with mock.patch(
-                "wizardos.core.grimoire.sqlite3.connect",
+                "core.grimoire.sqlite3.connect",
                 side_effect=_connect_without_fts5(real),
             ):
                 with self.assertRaises(ForbiddenError):
@@ -530,7 +530,7 @@ class Fts5UnavailableTest(unittest.TestCase):
             config = _Config(data)
             real = sqlite3.connect
             with mock.patch(
-                "wizardos.core.grimoire.sqlite3.connect",
+                "core.grimoire.sqlite3.connect",
                 side_effect=_connect_without_fts5(real),
             ):
                 status, payload = router.dispatch(
