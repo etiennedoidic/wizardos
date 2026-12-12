@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Horlogium today</title>
+  <script>
+    (function () {
+      var mode = new URLSearchParams(location.search).get("mode");
+      var eink = mode === "eink" ||
+        (mode !== "paper" && mode !== "color" &&
+          window.matchMedia("(prefers-contrast: more), (monochrome)").matches);
+      document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
+    })();
+  </script>
+  <link rel="stylesheet" href="today.css">
+  <script src="config.js" defer></script>
+  <script src="load.js" defer></script>
+</head>
+<body>
+  <main class="sheet">
+    <header class="mast">
+      <p class="kicker">Horlogium</p>
+      <h1>Today</h1>
+      <p id="when" class="when"></p>
+      <p id="promise" class="promise">Do today's list and the year stays on track.</p>
+      <p id="sample" class="sample" hidden>Sample data. Checks on this page are not saved.</p>
+      <p id="status" class="status" role="status">Loading today’s list…</p>
+      <nav class="tools" aria-label="Horlogium">
+        <a id="year-link" href="year.html">Year</a>
+        <button type="button" id="prev-day">Previous</button>
+        <button type="button" id="next-day">Next</button>
+        <button type="button" id="mode-toggle" aria-pressed="false">Eink</button>
+      </nav>
+    </header>
+    <ol id="list" class="tasks"></ol>
+  </main>
+  <noscript>
+    <p class="noscript">Horlogium needs JavaScript to load today’s list.</p>
+  </noscript>
+  <script src="today.js" defer></script>
+</body>
+</html>
