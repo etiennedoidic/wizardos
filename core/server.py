@@ -2,9 +2,8 @@
 
 Binds to 127.0.0.1 only. Static pages are the source tree, not instance data:
 
-* ``/shell/...`` → ``wizardos/shell`` (or ``<repo>/shell`` if that tree exists
-  and the package one does not)
-* ``/apps/<name>/ui/...`` → ``wizardos/apps/<name>/ui``
+* ``/shell/...`` → ``shell``
+* ``/apps/<name>/ui/...`` → ``apps/<name>/ui``
 
 ``WOS_ROOT`` selects the directory that contains ``shell`` and ``apps``.
 ``WOS_SHELL`` and ``WOS_APPS`` override each tree. Instance data is
@@ -14,9 +13,9 @@ server will read (default 50 MiB, the same default as the inbox). The host
 URL is :attr:`ServerConfig.host_url` (``http://127.0.0.1:<port>``).
 
 Other cores plug in by defining ``register(router)`` in
-``wizardos.core.grimoire``, ``wizardos.core.inbox``,
-``wizardos.core.chapters``, ``wizardos.core.seance``, or
-``wizardos.core.horlogium``. Extra modules can
+``core.grimoire``, ``core.inbox``,
+``core.chapters``, ``core.seance``, or
+``core.horlogium``. Extra modules can
 be named in ``WOS_PLUGINS`` (comma-separated). A handler receives a
 :class:`Request` and returns a dict, a ``(status, payload)`` pair, or a
 :class:`Response`. Raise :class:`HTTPError` for a JSON error.
@@ -34,14 +33,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-LOG = logging.getLogger("wizardos.server")
+LOG = logging.getLogger("core.server")
 
 CORE_PLUGINS = (
-    "wizardos.core.grimoire",
-    "wizardos.core.inbox",
-    "wizardos.core.chapters",
-    "wizardos.core.seance",
-    "wizardos.core.horlogium",
+    "core.grimoire",
+    "core.inbox",
+    "core.chapters",
+    "core.seance",
+    "core.horlogium",
 )
 APP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 PARAM_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -378,7 +377,7 @@ def serve(config):
     """Create the data directory, load plugins, and bind 127.0.0.1. Does not serve yet."""
     if config.host != "127.0.0.1":
         raise ValueError("host must be 127.0.0.1")
-    repo = str(Path(__file__).resolve().parents[2])
+    repo = str(Path(__file__).resolve().parents[1])
     if repo not in sys.path:
         sys.path.insert(0, repo)
     configure_logging()
@@ -453,20 +452,13 @@ def load_plugins(router, names):
 
 
 def default_static_dirs():
-    """Return ``(shell_dir, apps_dir)`` from the source tree.
+    """Return ``(shell_dir, apps_dir)`` from the repository root.
 
-    UI for this server is the repository, next to the Python package when
-    those folders exist (``wizardos/shell``, ``wizardos/apps/<name>/ui``).
-    A checkout that instead keeps ``shell`` and ``apps`` beside the package
-    (what ``python -m http.server`` would publish from the repo root) is used
-    when that is the tree that exists.
+    UI lives at ``shell`` and ``apps/<name>/ui`` (what ``python -m http.server``
+    would publish from the repo root).
     """
-    package = Path(__file__).resolve().parents[1]
-    repo = package.parent
-    for base in (package, repo):
-        if (base / "shell").is_dir() or (base / "apps").is_dir():
-            return base / "shell", base / "apps"
-    return package / "shell", package / "apps"
+    repo = Path(__file__).resolve().parents[1]
+    return repo / "shell", repo / "apps"
 
 
 def normalize_result(result):

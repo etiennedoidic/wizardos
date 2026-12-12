@@ -11,10 +11,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.chapters import Chapters, ChaptersClient, ChaptersClientError
-from wizardos.core.grimoire import Grimoire
-from wizardos.core.inbox import InboxClient
-from wizardos.core.server import ServerConfig, serve
+from core.chapters import Chapters, ChaptersClient, ChaptersClientError
+from core.grimoire import Grimoire
+from core.inbox import InboxClient
+from core.server import ServerConfig, serve
 
 
 def _request(port, method, path, body=None, headers=None):

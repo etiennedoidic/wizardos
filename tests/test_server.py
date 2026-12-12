@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from wizardos.core.server import (
+from core.server import (
     HTTPError,
     Router,
     ServerConfig,
@@ -287,7 +287,7 @@ class ConfigTests(unittest.TestCase):
                 "WOS_DATA": "~/wos-test-data",
                 "WOS_ROOT": "/tmp/wos-root",
                 "WOS_SHELL": "/tmp/wos-shell",
-                "WOS_PLUGINS": "wizardos.core.grimoire, example.extra",
+                "WOS_PLUGINS": "core.grimoire, example.extra",
             }
         )
         self.assertEqual(cfg.port, 9001)
@@ -295,7 +295,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.shell_dir, Path("/tmp/wos-shell"))
         self.assertEqual(cfg.apps_dir, Path("/tmp/wos-root/apps"))
         self.assertIn("example.extra", cfg.plugins)
-        self.assertIn("wizardos.core.grimoire", cfg.plugins)
+        self.assertIn("core.grimoire", cfg.plugins)
 
     def test_bad_port_and_host(self):
         with self.assertRaises(ValueError):
@@ -338,7 +338,7 @@ class PluginTests(unittest.TestCase):
             root / "data",
             root / "shell",
             root / "apps",
-            plugins=("demo_plugin", "wizardos.core.missing_plugin"),
+            plugins=("demo_plugin", "core.missing_plugin"),
         )
         httpd = serve(cfg)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)

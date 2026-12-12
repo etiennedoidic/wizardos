@@ -5,7 +5,7 @@ is the API for that tree. It does not open the inbox store or the grimoire
 search index. The inbox chapter is the ``inbox/`` folder, written by the
 inbox API and visible here like any other chapter.
 
-File bytes use the grimoire header (see :mod:`wizardos.core.grimoire`).
+File bytes use the grimoire header (see :mod:`core.grimoire`).
 ``version`` starts at 1. ``PUT`` requires ``base_version`` and returns HTTP
 409 when it is stale. The ``author`` on a write is the actor. An agent actor
 cannot edit a note whose stored author is ``human`` (HTTP 403), including
@@ -55,7 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     AUTHORS,
     AUTHOR_AGENT,
     AUTHOR_HUMAN,
@@ -108,7 +108,7 @@ def register(router: Any) -> None:
 class Chapters:
     """The grimoire directory as a tree of folders and ``.md`` files.
 
-    ``data_dir`` defaults to :func:`wizardos.core.grimoire.default_data_dir`.
+    ``data_dir`` defaults to :func:`core.grimoire.default_data_dir`.
     The directory is created on the first write. Writes hold the same
     process-wide lock as the flat grimoire store, then replace the file
     atomically.

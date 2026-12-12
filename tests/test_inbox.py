@@ -12,8 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.grimoire import Grimoire, parse_note
-from wizardos.core.inbox import (
+from core.grimoire import Grimoire, parse_note
+from core.inbox import (
     DEFAULT_MAX_BYTES,
     Inbox,
     InboxClient,
@@ -21,7 +21,7 @@ from wizardos.core.inbox import (
     PayloadTooLarge,
     host_url,
 )
-from wizardos.core.server import ServerConfig, serve
+from core.server import ServerConfig, serve
 
 
 def _sha256(payload: bytes) -> str:

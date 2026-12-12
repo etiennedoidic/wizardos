@@ -3,7 +3,7 @@
 This module does not import :mod:`http.server`. The server loads it and calls
 :func:`register`. Patterns sit under ``/api/``. ``{id}`` captures one segment.
 A handler returns a dict, a ``(status, payload)`` pair, or a
-``wizardos.core.server.Response`` for a file download.
+``core.server.Response`` for a file download.
 
 The inbox is its own store under ``$WOS_DATA/inbox/``. It does not read the
 grimoire search index or any other component's files. Text it accepts is also
@@ -39,7 +39,7 @@ The only rejection is size. A body larger than :data:`DEFAULT_MAX_BYTES`
 ``config.inbox_max_bytes`` when the server config has it, returns HTTP 413.
 The message names the limit and the variable. Nothing is written. The HTTP
 server also refuses to read more than ``WOS_MAX_BODY`` (default 50 MiB, see
-:class:`wizardos.core.server.ServerConfig`). Keep ``WOS_MAX_BODY`` at least
+:class:`core.server.ServerConfig`). Keep ``WOS_MAX_BODY`` at least
 as large as ``WOS_INBOX_MAX_BYTES``.
 
 Storage
@@ -95,7 +95,7 @@ from email.policy import HTTP
 from pathlib import Path
 from typing import Any
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     AUTHOR_HUMAN,
     Note,
     _directory_lock,
@@ -245,7 +245,7 @@ class _Draft:
 class Inbox:
     """Items under ``<data_dir>/inbox`` and notes under ``grimoire/inbox``.
 
-    ``data_dir`` defaults to :func:`wizardos.core.grimoire.default_data_dir`.
+    ``data_dir`` defaults to :func:`core.grimoire.default_data_dir`.
     Directories are created on the first write. A process-wide lock per
     inbox directory serializes writers. The note write also holds the
     grimoire directory lock so it does not tear a note the chapter API is
@@ -606,7 +606,7 @@ def _handle_get(request: Any) -> Any:
 
 
 def _download(item: Item, blob: bytes) -> Any:
-    from wizardos.core.server import Response
+    from core.server import Response
 
     headers: dict[str, str] = {}
     if item.filename:
