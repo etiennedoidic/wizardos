@@ -2,7 +2,7 @@
 
 An intake form can resume on any device. Answers live in the grimoire, not
 in a second store. This module does not write files and does not import
-``wizardos.core.server``. ``register(router)`` mounts the routes; the server
+``core.server``. ``register(router)`` mounts the routes; the server
 calls that when this module is loaded (name it in ``WOS_PLUGINS`` until the
 server lists it itself).
 
@@ -59,7 +59,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     AUTHOR_HUMAN,
     ConflictError,
     Grimoire,

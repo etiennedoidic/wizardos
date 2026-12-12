@@ -12,8 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.grimoire import Grimoire
-from wizardos.core.seance import (
+from core.grimoire import Grimoire
+from core.seance import (
     AI_OFF_MESSAGE,
     ANTHROPIC_VERSION,
     API_PREFIX,
@@ -68,8 +68,8 @@ class SeanceApiTest(unittest.TestCase):
         self.config = _Config(self.data)
         self.urlopen = mock.Mock(side_effect=AssertionError("network is disabled"))
         self._patches = [
-            mock.patch("wizardos.core.seance.urllib.request.urlopen", self.urlopen),
-            mock.patch("wizardos.core.seance.Path.home", return_value=self.home),
+            mock.patch("core.seance.urllib.request.urlopen", self.urlopen),
+            mock.patch("core.seance.Path.home", return_value=self.home),
             mock.patch.dict(
                 os.environ,
                 {
@@ -168,7 +168,7 @@ class SuccessTest(SeanceApiTest):
             )
 
         self.urlopen.side_effect = urlopen
-        with self.assertLogs("wizardos.core.seance", level="INFO") as logs:
+        with self.assertLogs("core.seance", level="INFO") as logs:
             status, payload = self.call(
                 {
                     "context_note_ids": ["kettle", "hearth", "kettle"],
@@ -341,7 +341,7 @@ class KeyFileTest(SeanceApiTest):
             return _Response(_reply_payload("From the file key."))
 
         self.urlopen.side_effect = urlopen
-        with self.assertLogs("wizardos.core.seance", level="INFO") as logs:
+        with self.assertLogs("core.seance", level="INFO") as logs:
             status, payload = self.call(
                 {"context_note_ids": ["shelf"], "prompt": "Read the shelf."},
             )
@@ -368,7 +368,7 @@ class SecretLeakTest(SeanceApiTest):
             raise RuntimeError(f"socket failed {SECRET} during handshake")
 
         self.urlopen.side_effect = explode
-        with self.assertLogs("wizardos.core.seance", level="DEBUG") as logs:
+        with self.assertLogs("core.seance", level="DEBUG") as logs:
             status, payload = self.call(
                 {"context_note_ids": ["page"], "prompt": "Hello"},
             )
@@ -389,7 +389,7 @@ class SecretLeakTest(SeanceApiTest):
             return _Response(_reply_payload(f"you said {SECRET} back"))
 
         self.urlopen.side_effect = echo
-        with self.assertLogs("wizardos.core.seance", level="INFO") as logs:
+        with self.assertLogs("core.seance", level="INFO") as logs:
             status, payload = self.call(
                 {"context_note_ids": ["page"], "prompt": "Echo"},
             )
@@ -433,7 +433,7 @@ class SecretLeakTest(SeanceApiTest):
             )
 
         self.urlopen.side_effect = urlopen
-        with self.assertLogs("wizardos.core.seance", level="ERROR") as logs:
+        with self.assertLogs("core.seance", level="ERROR") as logs:
             status, payload = self.call(
                 {"context_note_ids": [], "prompt": "Hello"},
             )

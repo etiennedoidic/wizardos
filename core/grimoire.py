@@ -92,7 +92,7 @@ cannot both observe the same version and both succeed.
 
 Mounting on the HTTP server
 ---------------------------
-This module does not import :mod:`http.server` or ``wizardos.core.server``.
+This module does not import :mod:`http.server` or ``core.server``.
 That server loads this module and calls :func:`register`, which mounts
 :data:`ROUTES` with ``router.add(method, pattern, handler)``. Patterns are
 absolute and sit under ``/api/``. ``{id}`` captures one path segment.
@@ -337,7 +337,7 @@ def api_error(exc: BaseException) -> tuple[int, dict[str, Any]]:
 def register(router: Any) -> None:
     """Mount the grimoire API on ``router`` under ``/api/grimoire``.
 
-    ``wizardos.core.server`` calls this when it loads the module as a plugin.
+    ``core.server`` calls this when it loads the module as a plugin.
     The only router method used is ``add(method, pattern, handler)``, once
     per entry in :data:`ROUTES`. Handlers return a note dict, a list of note
     dicts, or :func:`api_error` ``(status, payload)``. Notes are stored under

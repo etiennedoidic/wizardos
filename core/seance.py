@@ -5,7 +5,7 @@ Anthropic Messages API, and writes two notes. The prompt is a ``human`` note.
 The reply is an ``agent`` note whose ``model`` is the model that was called
 and whose ``derived_from`` lists the prompt note and the context notes.
 
-This module does not import :mod:`http.server` or ``wizardos.core.server``.
+This module does not import :mod:`http.server` or ``core.server``.
 The server loads it and calls :func:`register`. Patterns sit under ``/api/``.
 A handler returns a dict, or a ``(status, payload)`` pair. A string payload
 is plain text (the server sends ``text/plain``). :class:`GrimoireError` uses
@@ -41,7 +41,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     AUTHOR_AGENT,
     AUTHOR_HUMAN,
     Grimoire,
@@ -525,10 +525,10 @@ def _error_body(code: str, message: str, status: int) -> dict[str, Any]:
 
 
 def _is_server_http_error(exc: BaseException) -> bool:
-    """True for ``wizardos.core.server.HTTPError``, which the server maps itself."""
+    """True for ``core.server.HTTPError``, which the server maps itself."""
 
     return (
-        type(exc).__module__ == "wizardos.core.server"
+        type(exc).__module__ == "core.server"
         and type(exc).__name__ == "HTTPError"
     )
 
