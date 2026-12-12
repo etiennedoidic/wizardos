@@ -47,10 +47,34 @@ Field rules:
 :func:`parse_note` and :func:`serialize_note` are inverses for any note this
 module writes.
 
+Search index
+-------------
+Notes stay in the markdown files. A disposable SQLite FTS5 index speeds up
+search. It lives at ``$WOS_DATA/grimoire-index.sqlite``
+(:data:`INDEX_FILENAME` under the data directory, not inside the notes
+folder). Deleting that file is safe: the next :class:`Grimoire` start, the
+next search, or :meth:`Grimoire.rebuild_index` builds it again from the
+``.md`` files.
+
+The index is rebuilt from those files when a :class:`Grimoire` is constructed
+and the notes directory already exists, and again whenever the file is
+missing or is not a usable index. Handlers reuse one :class:`Grimoire` per
+data directory for the life of the process, so that rebuild is the start of
+the process and later writes do not rebuild the whole index.
+:meth:`Grimoire.create` and :meth:`Grimoire.update` refresh the one note they
+just wrote. Indexed text is the body plus header fields that are useful to
+search: ``id``, ``author``, ``model``, ``category``, ``kind``, ``links``,
+and ``derived_from``.
+
+If this Python's :mod:`sqlite3` was built without FTS5, index operations
+raise :class:`SearchUnavailableError` (HTTP 503) with a message that says
+FTS5 is not available. :meth:`Grimoire.create` and :meth:`Grimoire.update`
+check that before replacing the file.
+
 API
 ---
-:class:`Grimoire` implements ``create``, ``get``, ``list``, and
-``update(note_id, base_version, *, author, body, ...)``.
+:class:`Grimoire` implements ``create``, ``get``, ``list``, ``update``, and
+``search``. ``update(note_id, base_version, *, author, body, ...)``.
 
 ``update`` is optimistic. ``base_version`` must equal the stored ``version``.
 A stale ``base_version`` raises :class:`ConflictError` (HTTP 409) and does
@@ -80,11 +104,21 @@ return :func:`api_error`: :class:`ConflictError` is HTTP 409 and
 :class:`ForbiddenError` is HTTP 403. Routes, all under :data:`API_PREFIX`
 (``/api/grimoire``):
 
+The router uses the first matching pattern. ``GET /api/grimoire/search`` is
+registered before ``GET /api/grimoire/{id}`` so the literal segment
+``search`` is not captured as a note id. A note whose id is ``search`` can
+still be listed and updated; ``GET`` of that path is the search endpoint.
+
 * ``POST /api/grimoire`` → :meth:`Grimoire.create`
   body: ``body``, ``author``, optional ``model``, ``category``, ``kind``,
   ``links``, ``derived_from``, ``id``.
 * ``GET /api/grimoire`` → :meth:`Grimoire.list`
   optional query ``author``, ``category``, ``kind``. Returns a JSON array of
+  :meth:`Note.to_dict` objects.
+* ``GET /api/grimoire/search`` → :meth:`Grimoire.search`
+  query ``q``, ``author``, ``category`` (each optional). ``q`` is plain text
+  matched against the indexed body and header fields. ``author`` and
+  ``category`` are exact header filters. Returns a JSON array of
   :meth:`Note.to_dict` objects.
 * ``GET /api/grimoire/{id}`` → :meth:`Grimoire.get`
 * ``PUT /api/grimoire/{id}`` → :meth:`Grimoire.update`
@@ -97,6 +131,7 @@ Status codes from :func:`exception_http_status`:
 * :class:`ForbiddenError` → 403 (agent actor, human-authored note)
 * :class:`NotFoundError` → 404
 * :class:`ValidationError` → 400
+* :class:`SearchUnavailableError` → 503 (SQLite has no FTS5)
 * any other exception → 500
 
 :func:`api_error` returns ``(status, payload)`` where payload is
@@ -109,6 +144,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import uuid
@@ -119,6 +155,13 @@ from pathlib import Path
 from typing import Any
 
 API_PREFIX = "/api/grimoire"
+
+# Disposable FTS5 index. Not a note. Safe to delete; it is rebuilt from files.
+INDEX_FILENAME = "grimoire-index.sqlite"
+_SCHEMA_VERSION = 1
+_FTS5_UNAVAILABLE = (
+    "SQLite FTS5 is not available; grimoire search cannot build an index"
+)
 
 HEADER_BEGIN = "---grimoire"
 HEADER_END = "---"
@@ -141,12 +184,40 @@ AUTHOR_SYSTEM = "system"
 AUTHORS = (AUTHOR_HUMAN, AUTHOR_AGENT, AUTHOR_SYSTEM)
 
 # (HTTP method, path template, Grimoire method name)
+# GET /search is registered before GET /{id}. First match wins, and {id}
+# would otherwise capture the literal segment "search".
 ROUTES = (
     ("POST", API_PREFIX, "create"),
     ("GET", API_PREFIX, "list"),
+    ("GET", API_PREFIX + "/search", "search"),
     ("GET", API_PREFIX + "/{id}", "get"),
     ("PUT", API_PREFIX + "/{id}", "update"),
 )
+
+_FTS_TOKEN = re.compile(r"\w+")
+
+_INDEX_SCHEMA = """
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    author TEXT NOT NULL,
+    category TEXT NOT NULL,
+    model TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created TEXT NOT NULL
+);
+CREATE INDEX notes_author_category ON notes (author, category);
+CREATE VIRTUAL TABLE notes_fts USING fts5(
+    id,
+    author,
+    model,
+    category,
+    kind,
+    body,
+    links,
+    derived_from,
+    tokenize='unicode61 remove_diacritics 1'
+);
+"""
 
 _directory_locks_guard = threading.Lock()
 _directory_locks: dict[str, threading.Lock] = {}
@@ -186,6 +257,19 @@ class ForbiddenError(GrimoireError):
     http_status = 403
 
 
+class SearchUnavailableError(GrimoireError):
+    """This SQLite build has no FTS5, so the search index cannot be built.
+
+    HTTP 503. :meth:`Grimoire.create` and :meth:`Grimoire.update` raise this
+    before replacing the note file.
+    """
+
+    http_status = 503
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or _FTS5_UNAVAILABLE)
+
+
 class ConflictError(GrimoireError):
     """The write lost a version race, or the id already exists. HTTP 409.
 
@@ -213,7 +297,7 @@ def exception_http_status(exc: BaseException) -> int:
 
     :class:`ConflictError` is 409. :class:`ForbiddenError` is 403.
     :class:`NotFoundError` is 404. :class:`ValidationError` is 400.
-    Anything else is 500.
+    :class:`SearchUnavailableError` is 503. Anything else is 500.
     """
 
     if isinstance(exc, GrimoireError):
@@ -263,6 +347,7 @@ def register(router: Any) -> None:
     handlers = {
         "create": _handle_create,
         "list": _handle_list,
+        "search": _handle_search,
         "get": _handle_get,
         "update": _handle_update,
     }
@@ -301,6 +386,18 @@ def _handle_list(request: Any) -> list[dict[str, Any]] | tuple[int, dict[str, An
         return api_error(exc)
 
 
+def _handle_search(request: Any) -> list[dict[str, Any]] | tuple[int, dict[str, Any]]:
+    try:
+        notes = _store(request).search(
+            _query_first(request, "q"),
+            author=_query_first(request, "author"),
+            category=_query_first(request, "category"),
+        )
+        return [note.to_dict() for note in notes]
+    except GrimoireError as exc:
+        return api_error(exc)
+
+
 def _handle_get(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
     try:
         return _store(request).get(request.params["id"]).to_dict()
@@ -327,12 +424,40 @@ def _handle_update(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
         return api_error(exc)
 
 
+_stores_guard = threading.Lock()
+_stores: dict[str, Grimoire] = {}
+
+
+def _open_grimoire(data_dir: str | Path | None) -> Grimoire:
+    """Return the process-wide :class:`Grimoire` for ``data_dir``.
+
+    The first call constructs it, which rebuilds the search index when the
+    notes directory already exists. Later calls reuse that object so writes
+    update the index instead of rebuilding it on every request.
+    """
+
+    if data_dir is None:
+        resolved = default_data_dir().expanduser().resolve()
+    else:
+        resolved = Path(data_dir).expanduser().resolve()
+    key = str(resolved)
+    with _stores_guard:
+        existing = _stores.get(key)
+        if existing is not None:
+            return existing
+    store = Grimoire(resolved)
+    with _stores_guard:
+        existing = _stores.get(key)
+        if existing is not None:
+            return existing
+        _stores[key] = store
+        return store
+
+
 def _store(request: Any) -> Grimoire:
     config = getattr(request, "config", None)
     data_dir = getattr(config, "data_dir", None) if config is not None else None
-    if data_dir is None:
-        return Grimoire()
-    return Grimoire(data_dir)
+    return _open_grimoire(data_dir)
 
 
 def _json_object(request: Any) -> dict[str, Any]:
@@ -448,14 +573,18 @@ def serialize_note(note: Note) -> str:
 class Grimoire:
     """Notes stored as markdown files under ``<data_dir>/grimoire/``.
 
-    ``data_dir`` defaults to :func:`default_data_dir`. The directory is
-    created on the first write, not when the object is constructed.
+    ``data_dir`` defaults to :func:`default_data_dir`. The notes directory is
+    created on the first write, not when the object is constructed. When that
+    directory already exists, ``__init__`` rebuilds the disposable FTS5 index
+    at ``<data_dir>/grimoire-index.sqlite`` from the markdown files.
 
-    Thread safety: every ``create``, ``get``, ``list``, and ``update`` holds
-    a process-wide lock for this grimoire directory, so concurrent threads
-    sharing a store (or two stores pointed at the same directory) cannot
-    interleave a version check with a write. Each write is a temp file in
-    that directory plus :func:`os.replace`.
+    Thread safety: every ``create``, ``get``, ``list``, ``update``,
+    ``search``, and ``rebuild_index`` holds a process-wide lock for this
+    grimoire directory, so concurrent threads sharing a store (or two stores
+    pointed at the same directory) cannot interleave a version check with a
+    write. Each note write is a temp file in that directory plus
+    :func:`os.replace`. The index is a second file in the data directory and
+    is replaced the same way when it is rebuilt.
     """
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
@@ -463,7 +592,10 @@ class Grimoire:
             data_dir = default_data_dir()
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.root = self.data_dir / "grimoire"
+        self.index_path = self.data_dir / INDEX_FILENAME
         self._lock = _directory_lock(self.root)
+        if self.root.is_dir():
+            self.rebuild_index()
 
     def create(
         self,
@@ -481,7 +613,9 @@ class Grimoire:
 
         ``author`` is stored on the note and does not change later.
         ``note_id`` is generated (UUID) when omitted. A duplicate id raises
-        :class:`ConflictError` (HTTP 409).
+        :class:`ConflictError` (HTTP 409). After the file is replaced, the
+        search index is updated. :class:`SearchUnavailableError` is raised
+        before that write when FTS5 is missing.
         """
 
         if note_id is None:
@@ -520,7 +654,9 @@ class Grimoire:
                     f"note already exists: {note.id}",
                     note_id=note.id,
                 )
+            _require_fts5()
             _atomic_write(path, serialize_note(note))
+            self._sync_index_locked(note)
         return note
 
     def get(self, note_id: str) -> Note:
@@ -584,6 +720,9 @@ class Grimoire:
         Omitted ``model``, ``category``, ``kind``, ``links``, and
         ``derived_from`` stay as they are. ``created`` and ``author`` stay
         as they are. ``version`` becomes the stored version plus one.
+        After the file is replaced, the search index is updated.
+        :class:`SearchUnavailableError` is raised before that write when
+        FTS5 is missing, and only after the forbidden and version checks.
         """
 
         _validate_id(note_id)
@@ -629,8 +768,73 @@ class Grimoire:
                 derived_from=current.derived_from if new_derived is None else new_derived,
                 body=body,
             )
+            _require_fts5()
             _atomic_write(self._path_for(updated.id), serialize_note(updated))
+            self._sync_index_locked(updated)
             return updated
+
+    def search(
+        self,
+        q: str | None = None,
+        *,
+        author: str | None = None,
+        category: str | None = None,
+    ) -> list[Note]:
+        """Return notes matching ``q`` and optional exact header filters.
+
+        ``q`` is plain text. Words in it are matched against the body and
+        the indexed header fields (``id``, ``author``, ``model``,
+        ``category``, ``kind``, ``links``, ``derived_from``). A missing or
+        blank ``q`` does not constrain the text. A non-blank ``q`` with no
+        word characters matches nothing. ``author`` and ``category`` match
+        the stored header exactly, as in :meth:`list`.
+
+        Hits come from the FTS index. Each hit is then read from its
+        markdown file, which is what the returned :class:`Note` contains.
+        With no ``q``, notes are ordered by ``created``, then ``id``. With
+        a ``q``, closer matches come first and ties break by ``created``,
+        then ``id``.
+
+        A missing or unreadable index is rebuilt from the files first.
+        :class:`SearchUnavailableError` (HTTP 503) is raised when SQLite
+        has no FTS5.
+        """
+
+        if q is not None:
+            q = _require_text(q, "q")
+        if author is not None:
+            _require_author(author)
+        if category is not None:
+            _require_text(category, "category")
+        match: str | None = None
+        if q is not None and q.strip():
+            match = _fts_match_query(q)
+            if match is None:
+                return []
+        with self._lock:
+            _require_fts5()
+            ids = self._search_ids_locked(match, author, category)
+            notes: list[Note] = []
+            for note_id in ids:
+                try:
+                    notes.append(self._read(note_id))
+                except NotFoundError:
+                    continue
+            return notes
+
+    def rebuild_index(self) -> int:
+        """Rebuild the disposable FTS index from the markdown files.
+
+        Returns the number of notes indexed. Raises
+        :class:`SearchUnavailableError` when SQLite has no FTS5. An empty
+        or missing notes directory indexes zero notes.
+        """
+
+        with self._lock:
+            _require_fts5()
+            notes = self._read_all()
+            self._write_index_locked(notes)
+            return len(notes)
 
     def _path_for(self, note_id: str) -> Path:
         _validate_id(note_id)
@@ -677,6 +881,139 @@ class Grimoire:
             notes.append(note)
         notes.sort(key=lambda note: (note.created, note.id))
         return notes
+
+    def _sync_index_locked(self, note: Note) -> None:
+        """Refresh ``note`` in the index. Rebuild from files when it is missing."""
+
+        if not self._index_usable():
+            self._write_index_locked(self._read_all())
+            return
+        self._upsert_locked(note)
+
+    def _search_ids_locked(
+        self,
+        match: str | None,
+        author: str | None,
+        category: str | None,
+    ) -> list[str]:
+        if not self._index_usable():
+            self._write_index_locked(self._read_all())
+        conn = sqlite3.connect(self.index_path, timeout=5.0)
+        try:
+            try:
+                rows = conn.execute(
+                    *_search_sql(match, author, category),
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                _reraise_fts5(exc)
+                if "syntax error" in str(exc).lower():
+                    raise ValidationError(f"invalid search query: {exc}") from exc
+                raise
+        finally:
+            conn.close()
+        return [row[0] for row in rows]
+
+    def _index_usable(self) -> bool:
+        if not self.index_path.is_file():
+            return False
+        try:
+            conn = sqlite3.connect(self.index_path, timeout=5.0)
+        except sqlite3.Error:
+            return False
+        try:
+            try:
+                version = conn.execute("PRAGMA user_version").fetchone()
+                if version is None or version[0] != _SCHEMA_VERSION:
+                    return False
+                found = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE name IN ('notes', 'notes_fts')"
+                    )
+                }
+            except sqlite3.Error:
+                return False
+        finally:
+            conn.close()
+        return found == {"notes", "notes_fts"}
+
+    def _write_index_locked(self, notes: Sequence[Note]) -> None:
+        """Replace the index file with ``notes``. The caller holds the lock."""
+
+        _require_fts5()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        descriptor, tmp_name = tempfile.mkstemp(
+            prefix=".grimoire-index-",
+            suffix=".tmp",
+            dir=self.data_dir,
+        )
+        os.close(descriptor)
+        tmp_path = Path(tmp_name)
+        try:
+            _fill_index(tmp_path, notes)
+            self._remove_sidecars()
+            os.replace(tmp_path, self.index_path)
+        except sqlite3.OperationalError as exc:
+            _reraise_fts5(exc)
+            raise
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            for suffix in ("-wal", "-shm", "-journal"):
+                leftover = Path(str(tmp_path) + suffix)
+                if leftover.exists():
+                    try:
+                        leftover.unlink()
+                    except OSError:
+                        pass
+
+    def _upsert_locked(self, note: Note) -> None:
+        conn = sqlite3.connect(self.index_path, timeout=5.0)
+        try:
+            conn.execute(
+                """
+                INSERT INTO notes (id, author, category, model, kind, created)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    author = excluded.author,
+                    category = excluded.category,
+                    model = excluded.model,
+                    kind = excluded.kind,
+                    created = excluded.created
+                """,
+                (
+                    note.id,
+                    note.author,
+                    note.category,
+                    note.model,
+                    note.kind,
+                    note.created,
+                ),
+            )
+            conn.execute("DELETE FROM notes_fts WHERE id = ?", (note.id,))
+            conn.execute(
+                """
+                INSERT INTO notes_fts (
+                    id, author, model, category, kind, body, links, derived_from
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                _fts_row(note),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _remove_sidecars(self) -> None:
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = Path(str(self.index_path) + suffix)
+            try:
+                sidecar.unlink()
+            except OSError:
+                pass
 
 
 def _directory_lock(directory: Path) -> threading.Lock:
@@ -897,6 +1234,117 @@ def _now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _require_fts5() -> None:
+    """Raise :class:`SearchUnavailableError` when FTS5 cannot be created."""
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        try:
+            conn.execute("CREATE VIRTUAL TABLE _grimoire_fts5_probe USING fts5(x)")
+            conn.execute("DROP TABLE _grimoire_fts5_probe")
+        except sqlite3.OperationalError as exc:
+            _reraise_fts5(exc)
+            raise
+    finally:
+        conn.close()
+
+
+def _reraise_fts5(exc: sqlite3.OperationalError) -> None:
+    detail = str(exc).lower()
+    if "fts5" in detail and ("no such module" in detail or "not available" in detail):
+        raise SearchUnavailableError() from exc
+
+
+def _fts_match_query(text: str) -> str | None:
+    """Turn plain text into an FTS5 AND of quoted words, or None if there are none."""
+
+    tokens = _FTS_TOKEN.findall(text)
+    if not tokens:
+        return None
+    return " AND ".join('"' + token.replace('"', '""') + '"' for token in tokens)
+
+
+def _fts_row(note: Note) -> tuple[str, str, str, str, str, str, str, str]:
+    return (
+        note.id,
+        note.author,
+        note.model,
+        note.category,
+        note.kind,
+        note.body,
+        " ".join(note.links),
+        " ".join(note.derived_from),
+    )
+
+
+def _fill_index(path: Path, notes: Sequence[Note]) -> None:
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        try:
+            conn.executescript(_INDEX_SCHEMA)
+        except sqlite3.OperationalError as exc:
+            _reraise_fts5(exc)
+            raise
+        conn.executemany(
+            """
+            INSERT INTO notes (id, author, category, model, kind, created)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (note.id, note.author, note.category, note.model, note.kind, note.created)
+                for note in notes
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO notes_fts (
+                id, author, model, category, kind, body, links, derived_from
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [_fts_row(note) for note in notes],
+        )
+        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _search_sql(
+    match: str | None,
+    author: str | None,
+    category: str | None,
+) -> tuple[str, list[str]]:
+    params: list[str] = []
+    if match is None:
+        sql = "SELECT id FROM notes"
+        where: list[str] = []
+        if author is not None:
+            where.append("author = ?")
+            params.append(author)
+        if category is not None:
+            where.append("category = ?")
+            params.append(category)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created, id"
+        return sql, params
+    sql = (
+        "SELECT notes.id FROM notes_fts "
+        "JOIN notes ON notes.id = notes_fts.id "
+        "WHERE notes_fts MATCH ?"
+    )
+    params.append(match)
+    if author is not None:
+        sql += " AND notes.author = ?"
+        params.append(author)
+    if category is not None:
+        sql += " AND notes.category = ?"
+        params.append(category)
+    sql += " ORDER BY bm25(notes_fts), notes.created, notes.id"
+    return sql, params
+
+
 __all__ = [
     "API_PREFIX",
     "AUTHORS",
@@ -906,6 +1354,7 @@ __all__ = [
     "HEADER_BEGIN",
     "HEADER_END",
     "HEADER_FIELDS",
+    "INDEX_FILENAME",
     "ROUTES",
     "ConflictError",
     "ForbiddenError",
@@ -913,6 +1362,7 @@ __all__ = [
     "GrimoireError",
     "NotFoundError",
     "Note",
+    "SearchUnavailableError",
     "ValidationError",
     "api_error",
     "default_data_dir",
