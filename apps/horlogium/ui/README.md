@@ -114,8 +114,40 @@ them. The Python tests check a span that crosses the year end.
 mode, the page follows `prefers-contrast: more` and `monochrome`. Print
 is one landscape page; the side list stays off that page.
 
-Check the fixture with:
+## Today
+
+`today.html` is the list for one day, meant for a phone. It renders
+`GET /api/today` and nothing else: hours, recurring sessions, and wait
+rows (shown as `Waiting`). The line under the date is the promise,
+`Do today's list and the year stays on track.`
+
+Checking a row `POST`s `/api/oplog`. The server appends one JSON line to
+`$WOS_DATA/horlogium/oplog.jsonl` and sets `at`. The page then loads
+`/api/today` again. Unchecking appends another line with `done` false.
+The file is never rewritten. The host is `host` in `config.js` (empty
+means this page’s origin). No model is involved.
+
+`?plan=kit-2026` is the bundled fixture. `?date=YYYY-MM-DD` picks the
+day; without it the service uses the machine’s date. `?mode=eink` is
+black and white. Done is the word `Done` and a check mark, not a colour.
+The row buttons are large enough to tap and work from the keyboard.
+Today and Year link to each other. The year sheet still asks
+`GET /api/plan/<id>.json` first. When that plan is not published
+there, it loads the copy Horlogium keeps for Today:
+`GET /api/horlogium/plan/<id>.json` and the sibling `.tsv`.
 
 ```
-python -m unittest tests.test_horlogium_plan
+python -m wizardos.core.horlogium
+```
+
+Then open `http://127.0.0.1:8733/apps/horlogium/ui/today.html`. The
+process listens on `127.0.0.1` only. `WOS_PORT` changes the port.
+`WOS_DATA` is the store (default `~/wos/data`). A plan dropped at
+`$WOS_DATA/horlogium/plans/<id>.json` (and an optional sibling `.tsv`)
+is that id. Otherwise `kit-2026` is the fixture in this folder.
+
+## Checks
+
+```
+python -m unittest discover -s tests
 ```

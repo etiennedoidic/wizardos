@@ -112,6 +112,7 @@ h1 {
   flex: 0 0 auto;
 }
 
+.tools a,
 .tools button {
   font: inherit;
   font-size: 0.72rem;
@@ -122,9 +123,12 @@ h1 {
   background: transparent;
   border: 1px solid var(--line-strong);
   padding: 0.38rem 0.62rem;
+  text-decoration: none;
   cursor: pointer;
 }
 
+.tools a:hover,
+.tools a:focus-visible,
 .tools button:hover,
 .tools button:focus-visible {
   background: var(--ink);
@@ -201,7 +205,7 @@ h1 {
 
 .gridrow {
   position: relative;
-  min-height: calc(1.3rem + var(--lanes, 1) * 1.15rem + 0.28rem);
+  min-height: calc(1.9rem + var(--lanes, 1) * 1.15rem + 0.28rem);
   border-bottom: 1px solid var(--line-strong);
 }
 
@@ -210,7 +214,7 @@ h1 {
 }
 
 .day {
-  min-height: calc(1.3rem + var(--lanes, 1) * 1.15rem + 0.28rem);
+  min-height: calc(1.9rem + var(--lanes, 1) * 1.15rem + 0.28rem);
   border-right: 1px solid var(--line);
   background: var(--paper);
 }
@@ -236,10 +240,12 @@ html:not([data-mode]) .day.is-beyond {
   position: relative;
   z-index: 4;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.2rem;
-  height: 1.25rem;
-  padding: 0 0.18rem;
+  align-content: flex-start;
+  gap: 0 0.15rem;
+  height: 1.85rem;
+  padding: 0.08rem 0.12rem 0;
   background: inherit;
   overflow: hidden;
 }
@@ -264,14 +270,15 @@ html:not([data-mode]) .day.is-beyond {
 }
 
 .mon {
-  flex: 1 1 auto;
+  order: 3;
+  flex: 0 0 100%;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.56rem;
+  font-size: 0.5rem;
   font-weight: 700;
-  letter-spacing: 0;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   text-transform: none;
 }
 
@@ -305,7 +312,7 @@ html:not([data-mode]) .day.is-beyond {
   position: absolute;
   left: 0;
   right: 0;
-  top: 1.25rem;
+  top: 1.85rem;
   bottom: 0.12rem;
   pointer-events: none;
 }
@@ -652,8 +659,9 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   .num { font-size: 6.5pt; }
 
   .mon {
-    font-size: 5pt;
-    letter-spacing: 0;
+    font-size: 4.5pt;
+    line-height: 1;
+    letter-spacing: -0.02em;
     text-transform: none;
   }
 
@@ -672,7 +680,7 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
     height: 100%;
   }
 
-  .dayhead { height: 3.1mm; }
+  .dayhead { height: 5.6mm; }
   .day.is-today .num {
     min-width: 3.2mm;
     height: 3.2mm;
@@ -680,7 +688,7 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   }
 
   .bars {
-    top: 3.2mm;
+    top: 5.7mm;
     bottom: 0.3mm;
   }
 

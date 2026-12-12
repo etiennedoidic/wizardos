@@ -1,5 +1,7 @@
 /* Horlogium year view.
    ?plan=<id> loads /api/plan/<id>.json and /api/plan/<id>.tsv.
+   If that plan is not published there, the same id is loaded from
+   Horlogium's own store at /api/horlogium/plan/<id>.json and .tsv.
    Otherwise window.HORLOGIUM_PLAN / #horlogium-plan, then the fixture pair
    fixtures/plan.json and fixtures/plan.tsv. See README.md.
 
@@ -889,12 +891,31 @@
     return null;
   }
 
+  function apiUrl(path) {
+    var host = "";
+    var cfg = window.HORLOGIUM_CONFIG;
+    if (cfg && typeof cfg.host === "string") host = cfg.host.replace(/\/$/, "");
+    return host + path;
+  }
+
   function planEndpoints(id) {
     var enc = encodeURIComponent(id);
     return {
-      jsonUrl: "/api/plan/" + enc + ".json",
-      tsvUrl: "/api/plan/" + enc + ".tsv"
+      jsonUrl: apiUrl("/api/plan/" + enc + ".json"),
+      tsvUrl: apiUrl("/api/plan/" + enc + ".tsv")
     };
+  }
+
+  function syncTodayLink() {
+    var link = document.getElementById("today-link");
+    if (!link) return;
+    var params = new URLSearchParams(location.search);
+    var kept = new URLSearchParams();
+    if (params.get("plan")) kept.set("plan", params.get("plan"));
+    var mode = document.documentElement.getAttribute("data-mode");
+    if (mode === "eink" || mode === "paper") kept.set("mode", mode);
+    var q = kept.toString();
+    link.href = "today.html" + (q ? "?" + q : "");
   }
 
   function siblingUrl(url, fromExt, toExt) {
@@ -941,7 +962,15 @@
     var job;
     if (spec && isPlanId(spec)) {
       var ends = planEndpoints(spec);
-      job = loadPair(ends.jsonUrl, ends.tsvUrl, spec);
+      var enc = encodeURIComponent(spec);
+      job = loadPair(ends.jsonUrl, ends.tsvUrl, spec).catch(function (err) {
+        if (!err || err.message !== "Could not load the plan.") throw err;
+        return loadPair(
+          apiUrl("/api/horlogium/plan/" + enc + ".json"),
+          apiUrl("/api/horlogium/plan/" + enc + ".tsv"),
+          spec
+        );
+      });
     } else if (spec) {
       var jsonUrl = "";
       var tsvUrl = "";
@@ -989,6 +1018,7 @@
       url.searchParams.set("mode", eink ? "eink" : "paper");
       history.replaceState(null, "", url);
     }
+    syncTodayLink();
   }
 
   [yearEl, asideEl].forEach(function (root) {

@@ -890,6 +890,17 @@
       "end": "2027-12-10",
       "hours": 1.0,
       "notes": ""
+    },
+    {
+      "task_id": 50,
+      "title": "Lumber from the mill",
+      "type": "wait",
+      "start": "2026-12-11",
+      "end": "2026-12-11",
+      "hours": 0.0,
+      "notes": "The mill has not called.",
+      "wait": true,
+      "kind": "wait"
     }
   ],
   "overload_weeks": [

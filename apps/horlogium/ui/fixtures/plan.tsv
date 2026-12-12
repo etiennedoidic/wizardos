@@ -98,3 +98,4 @@ id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	sour
 47	Friday hour	body	recurring	2027-11-26	2027-11-26	1	calendar	Keep a pulse			
 47	Friday hour	body	recurring	2027-12-03	2027-12-03	1	calendar	Keep a pulse			
 47	Friday hour	body	recurring	2027-12-10	2027-12-10	1	calendar	Keep a pulse			
+50	Lumber from the mill	shop	wait	2026-12-11	2026-12-11	0	calendar	The delivery			The mill has not called.

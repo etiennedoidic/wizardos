@@ -113,13 +113,17 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.plan["overload_weeks"]), 1)
         for row in self.plan["rows"]:
             self.assertEqual(
-                list(row),
+                list(row)[:7],
                 ["task_id", "title", "type", "start", "end", "hours", "notes"],
             )
+            self.assertLessEqual(set(row) - {"task_id", "title", "type", "start", "end", "hours", "notes"}, {"wait", "kind"})
             self.assertIsInstance(row["task_id"], int)
             self.assertRegex(row["start"], ISO_DATE)
             self.assertRegex(row["end"], ISO_DATE)
             self.assertLessEqual(date.fromisoformat(row["start"]), date.fromisoformat(row["end"]))
+        waits = [row for row in self.plan["rows"] if row.get("kind") == "wait" or row.get("wait") is True]
+        self.assertTrue(waits)
+        self.assertTrue(all(row.get("wait") is True and row.get("kind") == "wait" for row in waits))
         types = {row["type"] for row in self.plan["unscheduled"]}
         self.assertIn("habit-reserved", types)
         for row in self.plan["unscheduled"]:
