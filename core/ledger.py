@@ -37,10 +37,27 @@ and ``request.config.store``. A dict or list is status 200. Failures return
 
 * ``GET /api/ledger/purchases`` — :func:`list_entries`
 * ``POST /api/ledger/purchases`` — :func:`record_purchase`
+* ``POST /api/ledger/costs`` — :func:`record_costs`
 * ``GET /api/ledger/totals`` — :func:`totals`
 * ``GET /api/ledger/budgets`` — :func:`list_budgets`
 * ``POST /api/ledger/budgets`` — :func:`set_budget`
 * ``GET /api/ledger/report`` — :func:`budget_vs_spent`
+
+Cost lines
+----------
+Intake text such as ``gym - $450; gym clothes - $120`` parses to items
+``{label, amount, currency}``. ``amount`` is minor units, same as every
+other purchase: ``$450`` is ``45000``, ``$4.50`` is ``450``.
+:func:`parse_cost_lines` is that parse. ``tests/fixtures/cost_lines.json``
+locks it (``text``, ``items``, ``total``).
+
+:func:`find_dollar_amounts` is the ``$NNN`` / ``US$NNN`` scan. It does not
+read ``€`` or ``£``. :func:`record_costs` writes purchases. When
+``cost_items`` is present, including an empty list, those items are the
+purchases and the dollar scan is not also applied to ``text``. When
+``cost_items`` is omitted, the dollar scan is the source. Totals still sum
+stored purchase rows, so a description that happens to contain ``$NNN``
+is not counted a second time.
 
 Purchase filters: ``plan``, ``category_id``, ``goal_id``, ``start``,
 ``end``, ``currency``, ``month``. Budget filters: ``plan``,
@@ -51,6 +68,7 @@ inclusive ``YYYY-MM-DD``.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -63,11 +81,25 @@ API_PREFIX = "/api/ledger"
 ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/api/ledger/purchases", "list_purchases"),
     ("POST", "/api/ledger/purchases", "record_purchase"),
+    ("POST", "/api/ledger/costs", "record_costs"),
     ("GET", "/api/ledger/totals", "totals"),
     ("GET", "/api/ledger/budgets", "list_budgets"),
     ("POST", "/api/ledger/budgets", "set_budget"),
     ("GET", "/api/ledger/report", "report"),
 )
+
+# Two decimal places. $450 and $450.00 are 45000. $4.5 and $4.50 are 450.
+_MINOR_SCALE = 100
+_SYMBOL_CURRENCY = {"$": "USD", "US$": "USD", "€": "EUR", "£": "GBP"}
+_NUMBER = (
+    r"(?P<whole>\d{1,3}(?:,\d{3})+|\d+)"
+    r"(?:\.(?P<frac>\d{1,2}))?"
+    r"(?![\d,]|\.\d)"
+)
+_MONEY = re.compile(rf"(?<![A-Za-z0-9])(?P<symbol>US\$|[$€£])\s*{_NUMBER}")
+_DOLLAR = re.compile(rf"(?<![A-Za-z0-9])(?P<symbol>US\$|\$)\s*{_NUMBER}")
+_COST_SPLIT = re.compile(r"[;\n\r]+")
+_LABEL_EDGE = re.compile(r"^(?:[\s\-–—:]+)|(?:[\s\-–—:]+)$")
 
 
 class LedgerError(ValueError):
@@ -118,6 +150,71 @@ def record_purchase(
         raise
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise LedgerError(str(exc)) from exc
+
+
+def parse_cost_lines(text: str) -> list[dict[str, Any]]:
+    """Split a cost note into ``{label, amount, currency}`` items.
+
+    Segments are separated by ``;`` or a newline. A money token is
+    ``$``, ``US$``, ``€``, or ``£``, then a number (``450``, ``1,200``,
+    ``4.50``). ``amount`` is minor units (``$450`` is ``45000``). The
+    label is the text before the token, with separators stripped. A bare
+    token uses the token as the label (``$4.50``). Shared with intake via
+    ``tests/fixtures/cost_lines.json``.
+    """
+
+    return _scan_money(text, pattern=_MONEY)
+
+
+def find_dollar_amounts(text: str) -> list[dict[str, Any]]:
+    """Each ``$NNN`` or ``US$NNN`` in ``text``, as a USD cost item.
+
+    This is the text regex. It does not see ``€`` or ``£``. Labels follow
+    :func:`parse_cost_lines`. ``$450`` is ``45000`` minor units.
+    """
+
+    return _scan_money(text, pattern=_DOLLAR)
+
+
+def record_costs(
+    store: Store,
+    date: str,
+    *,
+    text: str | None = None,
+    cost_items: Sequence[Mapping[str, Any]] | None = None,
+    category_id: int | None = None,
+    goal_id: int | None = None,
+) -> list[Purchase]:
+    """Record one purchase per cost item. The store oplogs each create.
+
+    When ``cost_items`` is present, including an empty list, those items
+    are the purchases. Dollar amounts in ``text`` are not also recorded.
+    When ``cost_items`` is omitted, ``text`` is scanned with
+    :func:`find_dollar_amounts`.
+    """
+
+    if text is not None and not isinstance(text, str):
+        raise LedgerError("text must be a string")
+    if cost_items is not None:
+        chosen = _normalize_cost_items(cost_items)
+    else:
+        if text is None:
+            raise LedgerError("missing cost_items or text")
+        chosen = find_dollar_amounts(text)
+    created: list[Purchase] = []
+    for item in chosen:
+        created.append(
+            record_purchase(
+                store,
+                item["amount"],
+                date,
+                description=item["label"],
+                category_id=category_id,
+                goal_id=goal_id,
+                currency=item["currency"],
+            )
+        )
+    return created
 
 
 def list_entries(
@@ -324,6 +421,7 @@ def register(router: Any) -> None:
     handlers = {
         "list_purchases": _handle_list_purchases,
         "record_purchase": _handle_record_purchase,
+        "record_costs": _handle_record_costs,
         "totals": _handle_totals,
         "list_budgets": _handle_list_budgets,
         "set_budget": _handle_set_budget,
@@ -359,6 +457,35 @@ def _handle_record_purchase(request: Any) -> Any:
                 currency=data.get("currency", "USD"),
             )
         )
+    except LedgerError as exc:
+        return _error(exc)
+    except KeyError as exc:
+        return _missing(exc)
+
+
+def _handle_record_costs(request: Any) -> Any:
+    try:
+        store = _store(request)
+        data = _json_object(request)
+        text = data["text"] if "text" in data else None
+        if "cost_items" in data:
+            raw_items = data["cost_items"]
+            if raw_items is None:
+                raise LedgerError("cost_items must be a list")
+            items: Sequence[Mapping[str, Any]] | None = raw_items
+        else:
+            items = None
+        return [
+            purchase_dict(row)
+            for row in record_costs(
+                store,
+                _required_str(data, "date"),
+                text=text,
+                cost_items=items,
+                category_id=_body_int(data, "category_id"),
+                goal_id=_body_int(data, "goal_id"),
+            )
+        ]
     except LedgerError as exc:
         return _error(exc)
     except KeyError as exc:
@@ -614,6 +741,70 @@ def _spent(store: Store, budget: Budget) -> int:
     return int(row["total"])
 
 
+def _scan_money(text: str, *, pattern: re.Pattern[str]) -> list[dict[str, Any]]:
+    if not isinstance(text, str):
+        raise LedgerError("text must be a string")
+    items: list[dict[str, Any]] = []
+    for raw in _COST_SPLIT.split(text):
+        segment = raw.strip()
+        if not segment:
+            continue
+        previous = 0
+        for match in pattern.finditer(segment):
+            symbol = match.group("symbol")
+            currency = _SYMBOL_CURRENCY[symbol]
+            amount = _to_minor(match.group("whole"), match.group("frac"))
+            label = _cost_label(segment[previous:match.start()], match.group(0))
+            items.append({"label": label, "amount": amount, "currency": currency})
+            previous = match.end()
+    return items
+
+
+def _to_minor(whole: str, frac: str | None) -> int:
+    major = int(whole.replace(",", ""))
+    if frac is None:
+        return major * _MINOR_SCALE
+    if len(frac) == 1:
+        frac = frac + "0"
+    return major * _MINOR_SCALE + int(frac)
+
+
+def _cost_label(prefix: str, matched: str) -> str:
+    cleaned = " ".join(prefix.split())
+    cleaned = _LABEL_EDGE.sub("", cleaned).strip()
+    if cleaned:
+        return cleaned
+    return matched.strip()
+
+
+def _normalize_cost_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
+        raise LedgerError("cost_items must be a list")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise LedgerError(f"cost_items[{index}] must be an object")
+        label = item.get("label", "")
+        if not isinstance(label, str):
+            raise LedgerError(f"cost_items[{index}].label must be a string")
+        if "amount" not in item:
+            raise LedgerError(f"cost_items[{index}] missing amount")
+        amount = item["amount"]
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise LedgerError(
+                f"cost_items[{index}].amount must be an integer number of minor units"
+            )
+        currency = item.get("currency", "USD")
+        normalized.append(
+            {
+                "label": label,
+                "amount": amount,
+                "currency": _currency(currency),
+            }
+        )
+    return normalized
+
+
 def _date(value: str) -> str:
     if not isinstance(value, str):
         raise LedgerError("date must be YYYY-MM-DD")
@@ -679,9 +870,12 @@ __all__ = [
     "NotConfigured",
     "budget_dict",
     "budget_vs_spent",
+    "find_dollar_amounts",
     "list_budgets",
     "list_entries",
+    "parse_cost_lines",
     "purchase_dict",
+    "record_costs",
     "record_purchase",
     "register",
     "set_budget",

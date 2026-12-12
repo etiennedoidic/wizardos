@@ -94,7 +94,10 @@ Purchases stay in the `purchase` table: integer minor units, a currency, and lin
 
 - `GET /api/ledger/purchases` — filter with `plan`, `category_id`, `goal_id`, `start`, `end`, `currency`, `month`
 - `POST /api/ledger/purchases` — record a purchase (`amount`, `date`, optional `currency`, `description`, `category_id`, `goal_id`)
+- `POST /api/ledger/costs` — record a cost note. Body `date`, plus `cost_items` (`label`, `amount`, `currency`) or `text`. Amounts are minor units: `$450` is `45000`. When `cost_items` is present, including `[]`, those items are the purchases and `$NNN` matches in `text` are not added. When `cost_items` is omitted, each `$NNN` or `US$NNN` in `text` is a USD purchase. `€` and `£` are recorded only from `cost_items`.
 - `GET /api/ledger/totals` — the same purchase filters; sums per currency, category, goal, and month, never mixing currencies
 - `GET /api/ledger/budgets` — filter with `plan`, `category_id`, `goal_id`, `currency`, `month`
 - `POST /api/ledger/budgets` — set a cap (`amount`, optional `currency`, `category_id`, `goal_id`, `month`)
 - `GET /api/ledger/report` — each matching budget with `spent` and `remaining` (`amount - spent`)
+
+`tests/fixtures/cost_lines.json` is the shared parse of those notes: `[{text, items:[{label, amount, currency}], total}]`. `amount` and `total` are minor units. Totals still add the purchase rows already stored. A description that contains `$NNN` is not scanned again.

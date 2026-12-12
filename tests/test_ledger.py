@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import json
 import unittest
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from core.ledger import (
     budget_vs_spent,
+    find_dollar_amounts,
     list_entries,
+    parse_cost_lines,
+    record_costs,
     record_purchase,
     register,
     set_budget,
@@ -268,6 +272,7 @@ class RouteTests(unittest.TestCase):
             [
                 ("GET", "/api/ledger/purchases"),
                 ("POST", "/api/ledger/purchases"),
+                ("POST", "/api/ledger/costs"),
                 ("GET", "/api/ledger/totals"),
                 ("GET", "/api/ledger/budgets"),
                 ("POST", "/api/ledger/budgets"),
@@ -394,3 +399,281 @@ class RouteTests(unittest.TestCase):
         )
         self.assertEqual(status, 500)
         self.assertEqual(body["error"], "not_configured")
+
+
+_COST_LINES = Path(__file__).parent / "fixtures" / "cost_lines.json"
+
+
+def _cost_vectors() -> list[dict]:
+    return json.loads(_COST_LINES.read_text(encoding="utf-8"))
+
+
+def _bucket(rows: list[dict], key: str, value: str, currency: str) -> int:
+    found = [row["amount"] for row in rows if row[key] == value and row["currency"] == currency]
+    if not found:
+        return 0
+    return found[0]
+
+
+class CostLineTests(unittest.TestCase):
+    """Shared vectors in tests/fixtures/cost_lines.json. Amounts are minor units."""
+
+    def test_fixture_matches_the_line_parser(self) -> None:
+        vectors = _cost_vectors()
+        self.assertGreaterEqual(len(vectors), 1)
+        seen = {row["text"] for row in vectors}
+        self.assertIn("gym - $450; gym clothes - $120", seen)
+        for vector in vectors:
+            items = parse_cost_lines(vector["text"])
+            self.assertEqual(items, vector["items"])
+            self.assertEqual(sum(item["amount"] for item in items), vector["total"])
+            currencies = {item["currency"] for item in items}
+            self.assertLessEqual(len(currencies), 1)
+            keys = {key for item in items for key in item}
+            self.assertTrue(keys <= {"label", "amount", "currency"})
+
+    def test_dollar_regex_matches_usd_vectors_only(self) -> None:
+        for vector in _cost_vectors():
+            dollars = find_dollar_amounts(vector["text"])
+            if vector["items"] and vector["items"][0]["currency"] == "USD":
+                self.assertEqual(dollars, vector["items"])
+                self.assertEqual(sum(item["amount"] for item in dollars), vector["total"])
+            else:
+                self.assertEqual(dollars, [])
+        self.assertEqual(find_dollar_amounts("gym - $450"), [
+            {"label": "gym", "amount": 45000, "currency": "USD"},
+        ])
+        self.assertEqual(find_dollar_amounts("$4.50"), [
+            {"label": "$4.50", "amount": 450, "currency": "USD"},
+        ])
+        self.assertEqual(find_dollar_amounts("$450.999"), [])
+        self.assertEqual(find_dollar_amounts("$12,50"), [])
+        self.assertEqual(find_dollar_amounts("450 dollars"), [])
+        self.assertEqual(find_dollar_amounts("a$10"), [])
+        self.assertEqual(parse_cost_lines("map - €12.50"), [
+            {"label": "map", "amount": 1250, "currency": "EUR"},
+        ])
+
+    def test_cost_items_are_not_added_to_the_dollar_regex(self) -> None:
+        vector = next(
+            row for row in _cost_vectors() if row["text"] == "gym - $450; gym clothes - $120"
+        )
+        self.assertEqual(len(find_dollar_amounts(vector["text"])), len(vector["items"]))
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        health = store.create_category("Health", plan="kit-2026")
+        rows = record_costs(
+            store,
+            "2026-04-02",
+            text=vector["text"],
+            cost_items=vector["items"],
+            category_id=health.id,
+        )
+        self.assertEqual(len(rows), len(vector["items"]))
+        self.assertEqual(sum(row.amount for row in rows), vector["total"])
+        self.assertEqual([row.description for row in rows], ["gym", "gym clothes"])
+        self.assertEqual([row.currency for row in rows], ["USD", "USD"])
+        self.assertEqual(len(list_entries(store)), len(vector["items"]))
+        report = totals(store, category_id=health.id, month="2026-04")
+        self.assertEqual(report["by_currency"], [{"currency": "USD", "amount": vector["total"]}])
+        self.assertEqual(
+            report["by_month"],
+            [{"month": "2026-04", "currency": "USD", "amount": vector["total"]}],
+        )
+
+    def test_omitted_items_use_the_dollar_regex(self) -> None:
+        vector = next(row for row in _cost_vectors() if row["text"].startswith("paper"))
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        category = store.create_category("Workshop", plan="kit-2026")
+        rows = record_costs(store, "2026-05-01", text=vector["text"], category_id=category.id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].amount, vector["total"])
+        self.assertEqual(rows[0].description, "paper")
+        euros = record_costs(store, "2026-05-02", text="map - €12.50", category_id=category.id)
+        self.assertEqual(euros, [])
+
+    def test_empty_cost_items_skip_dollars_in_the_same_text(self) -> None:
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        category = store.create_category("Health", plan="kit-2026")
+        rows = record_costs(
+            store,
+            "2026-04-02",
+            text="gym - $450; gym clothes - $120",
+            cost_items=[],
+            category_id=category.id,
+        )
+        self.assertEqual(rows, [])
+        self.assertEqual(totals(store, plan="kit-2026")["by_currency"], [])
+
+    def test_edited_items_replace_the_dollar_amounts(self) -> None:
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        category = store.create_category("Health", plan="kit-2026")
+        rows = record_costs(
+            store,
+            "2026-04-02",
+            text="gym - $450; gym clothes - $120",
+            cost_items=[{"label": "gym", "amount": 100, "currency": "USD"}],
+            category_id=category.id,
+        )
+        self.assertEqual([(row.description, row.amount) for row in rows], [("gym", 100)])
+        self.assertEqual(store.purchase_total(currency="USD"), 100)
+
+    def test_existing_category_and_month_totals_stay(self) -> None:
+        store, workshop, health, ship = build_store()
+        self.addCleanup(store.close)
+        before = totals(store, plan="kit-2026")
+        before_rows = [
+            (row.id, row.amount, row.currency, row.date, row.category_id, row.goal_id)
+            for row in list_entries(store, plan="kit-2026")
+        ]
+        other = store.create_category("Side", plan="side-2026")
+        vector = next(
+            row for row in _cost_vectors() if row["text"] == "gym - $450; gym clothes - $120"
+        )
+        record_costs(
+            store,
+            "2026-01-20",
+            text=vector["text"],
+            cost_items=vector["items"],
+            category_id=other.id,
+        )
+        self.assertEqual(totals(store, plan="kit-2026"), before)
+        self.assertEqual(
+            [
+                (row.id, row.amount, row.currency, row.date, row.category_id, row.goal_id)
+                for row in list_entries(store, plan="kit-2026")
+            ],
+            before_rows,
+        )
+        record_purchase(
+            store,
+            2500,
+            "2026-03-01",
+            description="Kit $999",
+            goal_id=ship.id,
+        )
+        after_note = totals(store, plan="kit-2026")
+        self.assertEqual(_bucket(after_note["by_month"], "month", "2026-03", "USD"), 2500)
+        self.assertEqual(
+            _bucket(after_note["by_category"], "category_id", workshop.id, "USD"),
+            _bucket(before["by_category"], "category_id", workshop.id, "USD") + 2500,
+        )
+        self.assertEqual(
+            _bucket(after_note["by_month"], "month", "2026-01", "USD"),
+            _bucket(before["by_month"], "month", "2026-01", "USD"),
+        )
+        self.assertEqual(
+            _bucket(after_note["by_category"], "category_id", health.id, "USD"),
+            _bucket(before["by_category"], "category_id", health.id, "USD"),
+        )
+
+    def test_items_add_once_to_the_category_and_month(self) -> None:
+        store, workshop, health, ship = build_store()
+        self.addCleanup(store.close)
+        before = totals(store, plan="kit-2026")
+        vector = next(
+            row for row in _cost_vectors() if row["text"] == "gym - $450; gym clothes - $120"
+        )
+        record_costs(
+            store,
+            "2026-01-20",
+            text=vector["text"],
+            cost_items=vector["items"],
+            goal_id=ship.id,
+        )
+        after = totals(store, plan="kit-2026")
+        added = vector["total"]
+        self.assertEqual(
+            _bucket(after["by_month"], "month", "2026-01", "USD"),
+            _bucket(before["by_month"], "month", "2026-01", "USD") + added,
+        )
+        self.assertEqual(
+            _bucket(after["by_month"], "month", "2026-02", "USD"),
+            _bucket(before["by_month"], "month", "2026-02", "USD"),
+        )
+        self.assertEqual(
+            _bucket(after["by_month"], "month", "2026-01", "EUR"),
+            _bucket(before["by_month"], "month", "2026-01", "EUR"),
+        )
+        self.assertEqual(
+            _bucket(after["by_category"], "category_id", workshop.id, "USD"),
+            _bucket(before["by_category"], "category_id", workshop.id, "USD") + added,
+        )
+        self.assertEqual(
+            _bucket(after["by_category"], "category_id", health.id, "USD"),
+            _bucket(before["by_category"], "category_id", health.id, "USD"),
+        )
+        elsewhere = [
+            row.amount
+            for row in list_entries(store)
+            if row.category_id not in {workshop.id, health.id}
+        ]
+        self.assertEqual(elsewhere, [99999])
+
+    def test_post_costs_round_trip(self) -> None:
+        store, _workshop, health, _ship = build_store()
+        self.addCleanup(store.close)
+        router = _RouterStub()
+        register(router)
+        vector = next(
+            row for row in _cost_vectors() if row["text"] == "gym - $450; gym clothes - $120"
+        )
+        status, content_type, created = _invoke(
+            router,
+            "POST",
+            "/api/ledger/costs",
+            _Config(store),
+            {
+                "date": "2026-04-02",
+                "text": vector["text"],
+                "cost_items": vector["items"],
+                "category_id": health.id,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "application/json; charset=utf-8")
+        self.assertEqual(len(created), 2)
+        self.assertEqual(sum(row["amount"] for row in created), vector["total"])
+        status, _content_type, report = _invoke(
+            router,
+            "GET",
+            f"/api/ledger/totals?category_id={health.id}&month=2026-04",
+            _Config(store),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(report["by_currency"], [{"currency": "USD", "amount": vector["total"]}])
+
+        status, _content_type, body = _invoke(
+            router,
+            "POST",
+            "/api/ledger/costs",
+            _Config(store),
+            {"text": "gym - $450"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "bad_request")
+
+        status, _content_type, body = _invoke(
+            router,
+            "POST",
+            "/api/ledger/costs",
+            _Config(store),
+            {
+                "date": "2026-04-02",
+                "text": "gym - $450",
+                "cost_items": [{"label": "gym", "amount": True, "currency": "USD"}],
+            },
+        )
+        self.assertEqual(status, 400)
+
+        status, _content_type, body = _invoke(
+            router,
+            "POST",
+            "/api/ledger/costs",
+            _Config(store),
+            {"date": "2026-04-02", "cost_items": None, "text": "gym - $450"},
+        )
+        self.assertEqual(status, 400)
