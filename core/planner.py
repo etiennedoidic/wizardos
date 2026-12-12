@@ -59,6 +59,11 @@ scheduled and the reason is ``unsupported recur: …``.
 An occurrence that lands on a blocked date is omitted. It is not moved and
 it does not consume capacity.
 
+``recur_rule`` on a recurring task, when set, is used instead of ``recur``.
+The object is defined in ``docs/recur_rule.md``. Each session is one row.
+A blocked on-day is skipped and is not moved. An invalid object leaves the
+task unscheduled with a reason that starts ``invalid recur_rule:``.
+
 Planning and sprints
 --------------------
 A planning task gates a sprint when, inside the task set being scheduled,
@@ -176,6 +181,12 @@ from decimal import Decimal, ROUND_HALF_EVEN
 from pathlib import Path
 from typing import Any
 
+from core.recur_rule import (
+    RecurRuleError,
+    parse_recur_rule,
+    season_on_days,
+    season_sessions,
+)
 from core.tasks import TASK_TYPES, Store
 
 _SPELL_DIR = Path(__file__).resolve().parents[1] / "spells" / "estimate-task-duration"
@@ -330,6 +341,7 @@ class _Task:
     deadline: date | None
     kind: str | None = None
     wait_days: int | None = None
+    recur_rule: Any = None
 
 
 def plan(
@@ -590,6 +602,9 @@ class _Scheduler:
 
     def _reserve_recurring(self, tasks: list[_Task]) -> None:
         for task in tasks:
+            if task.recur_rule is not None:
+                self._reserve_season(task)
+                continue
             rule = _parse_recur(task.recur)
             if task.recur is None or not task.recur.strip():
                 self._skip(task, "missing recur")
@@ -610,6 +625,24 @@ class _Scheduler:
                 self._add_row(task, day, day, task.est_minutes)
             if not placed:
                 self._skip(task, "no occurrence in horizon")
+
+    def _reserve_season(self, task: _Task) -> None:
+        try:
+            rule = parse_recur_rule(task.recur_rule)
+        except RecurRuleError as exc:
+            self._skip(task, f"invalid recur_rule: {exc}")
+            return
+        if task.est_minutes is None:
+            self._skip(task, "no estimate")
+            return
+        on_days = season_on_days(rule, self.intake, self.horizon)
+        sessions = season_sessions(rule, on_days, self.blocked)
+        if not sessions:
+            self._skip(task, "no occurrence in horizon")
+            return
+        for session in sessions:
+            self._add_demand(session.day, task.est_minutes)
+            self._add_row(task, session.day, session.day, task.est_minutes, note=session.label)
 
     def _schedule_flexible(self, tasks: list[_Task]) -> None:
         for task in tasks:
@@ -991,10 +1024,13 @@ class _Scheduler:
         minutes: int,
         *,
         wait: bool = False,
+        note: str = "",
     ) -> None:
         notes = ""
         if task.deadline is not None and end > task.deadline:
             notes = "missed deadline"
+        elif note:
+            notes = note
         self.rows.append(
             ScheduledRow(
                 task_id=task.id,
@@ -1114,6 +1150,9 @@ def _coerce_task(item: Any, index: int) -> _Task:
     wait_days = _optional_int(read("wait_days"), f"tasks[{index}].wait_days")
     if wait_days is not None and wait_days < 1:
         raise PlannerError(f"tasks[{index}].wait_days must be a positive integer")
+    recur_rule = read("recur_rule")
+    if recur_rule is not None and not isinstance(recur_rule, (str, Mapping)):
+        raise PlannerError(f"tasks[{index}].recur_rule must be an object, a JSON string, or null")
     return _Task(
         id=task_id,
         title=title,
@@ -1127,6 +1166,7 @@ def _coerce_task(item: Any, index: int) -> _Task:
         deadline=deadline,
         kind=kind,
         wait_days=wait_days,
+        recur_rule=recur_rule,
     )
 
 

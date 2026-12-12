@@ -93,7 +93,9 @@ exclusive: the day after the planner end. A sprint span can cover a
 blocked day that sits between the first and last occupied day; the event
 is still one block. Recurring tasks collapse to one event.
 ``DTSTART`` is the first scheduled occurrence and ``DTEND`` is the day
-after that. ``RRULE`` is translated from the planner's ``recur`` text
+after that. A recurring task with ``recur_rule`` does not use ``RRULE``.
+``DTSTART`` is its first session and later sessions are one ``RDATE``.
+``RRULE`` is translated from the planner's ``recur`` text
 (see below) with ``UNTIL`` set to the last scheduled occurrence
 (inclusive, a date). ``EXDATE`` lists rule dates in that range that the
 planner omitted (a blocked date). ``RDATE`` lists scheduled dates the
@@ -221,6 +223,7 @@ class TaskMeta:
     recur: str | None
     depends_on: tuple[int, ...]
     cost: str
+    uses_recur_rule: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,6 +388,7 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "recur": task.recur,
         "kind": task.kind,
         "wait_days": task.wait_days,
+        "recur_rule": task.recur_rule,
     }
 
 
@@ -414,6 +418,7 @@ def _task_meta(
         recur=task.recur,
         depends_on=_depends_on(task, by_id),
         cost=_cost(task, purchases),
+        uses_recur_rule=bool(task.recur_rule),
     )
 
 
@@ -577,7 +582,12 @@ def _event_lines(scheduled: ScheduledPlan, event: _Event, stamp: str) -> list[st
     if event.wait:
         lines.append("TRANSP:TRANSPARENT")
     lines.append(f"DESCRIPTION:{_escape_text(_description(meta, event))}")
-    if meta.type == "recurring":
+    if meta.uses_recur_rule and event.occurrences:
+        extra = event.occurrences[1:]
+        if extra:
+            dates = ",".join(_ics_date(day) for day in extra)
+            lines.append(f"RDATE;VALUE=DATE:{dates}")
+    elif meta.type == "recurring":
         body = recur_to_rrule(meta.recur)
         if body is not None and event.occurrences:
             until = event.occurrences[-1]

@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_goal_category ON goal (category_id);
 -- parent_id is a subtask link. source_note and source_anchor record
 -- where an imported task came from.
 -- kind is 'wait' for a wait step (no work). wait_days is its calendar length.
+-- recur_rule is a seasonal recurrence object as JSON text. See docs/recur_rule.md.
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY,
     goal_id INTEGER REFERENCES goal (id) ON DELETE RESTRICT,
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS task (
     recur TEXT,
     kind TEXT CHECK (kind IS NULL OR kind = 'wait'),
     wait_days INTEGER CHECK (wait_days IS NULL OR wait_days >= 1),
+    recur_rule TEXT,
     start TEXT CHECK (start IS NULL OR datetime(start) IS NOT NULL),
     "end" TEXT CHECK ("end" IS NULL OR datetime("end") IS NOT NULL),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),

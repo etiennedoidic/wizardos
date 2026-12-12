@@ -48,6 +48,7 @@ _TASK_FIELDS = frozenset(
         "recur",
         "kind",
         "wait_days",
+        "recur_rule",
         "start",
         "end",
     }
@@ -65,6 +66,7 @@ _TASK_NULLABLE = frozenset(
         "recur",
         "kind",
         "wait_days",
+        "recur_rule",
         "start",
         "end",
     }
@@ -118,6 +120,7 @@ class Task:
     recur: str | None
     kind: str | None
     wait_days: int | None
+    recur_rule: str | None
     start: str | None
     end: str | None
     created_at: str
@@ -205,6 +208,8 @@ class Store:
             self.conn.execute("ALTER TABLE task ADD COLUMN kind TEXT")
         if "wait_days" not in have:
             self.conn.execute("ALTER TABLE task ADD COLUMN wait_days INTEGER")
+        if "recur_rule" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN recur_rule TEXT")
 
     def close(self) -> None:
         self.conn.close()
@@ -326,6 +331,7 @@ class Store:
         recur: str | None = None,
         kind: str | None = None,
         wait_days: int | None = None,
+        recur_rule: str | dict[str, Any] | None = None,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -358,6 +364,7 @@ class Store:
                     "recur": recur,
                     "kind": _wait_kind(kind),
                     "wait_days": wait_days,
+                    "recur_rule": _recur_rule_text(recur_rule),
                     "start": start,
                     "end": end,
                 },
@@ -397,6 +404,8 @@ class Store:
         data = _changes("task", fields, _TASK_FIELDS, _TASK_NULLABLE)
         if "kind" in data:
             data["kind"] = _wait_kind(data["kind"])
+        if "recur_rule" in data:
+            data["recur_rule"] = _recur_rule_text(data["recur_rule"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -742,6 +751,54 @@ class Store:
             if row is None:
                 raise KeyError(f"task {current}")
             current = row["parent_id"]
+
+
+def _recur_rule_text(value: str | dict[str, Any] | None) -> str | None:
+    """Store a recur_rule as canonical JSON. None stays null."""
+
+    if value is None:
+        return None
+    from core.recur_rule import RecurRuleError, parse_recur_rule
+
+    try:
+        rule = parse_recur_rule(value)
+    except RecurRuleError as exc:
+        raise ValueError(str(exc)) from exc
+    payload = {
+        "season_days": rule.season_days,
+        "break_days": rule.break_days,
+        "per_week": list(rule.per_week),
+    }
+    if rule.windows:
+        payload["windows"] = [_window_dict(window) for window in rule.windows]
+    if rule.months:
+        payload["months"] = {
+            str(month): _month_dict(item) for month, item in sorted(rule.months.items())
+        }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _window_dict(window: Any) -> dict[str, Any]:
+    names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    payload: dict[str, Any] = {}
+    if window.weekdays is not None:
+        payload["weekdays"] = [names[day] for day in sorted(window.weekdays)]
+    if window.start is not None:
+        payload["start"] = window.start
+    if window.end is not None:
+        payload["end"] = window.end
+    return payload
+
+
+def _month_dict(month: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if month.off:
+        payload["off"] = True
+    if month.per_week is not None:
+        payload["per_week"] = list(month.per_week)
+    if month.windows is not None:
+        payload["windows"] = [_window_dict(window) for window in month.windows]
+    return payload
 
 
 def _wait_kind(kind: str | None) -> str | None:

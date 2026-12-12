@@ -83,4 +83,4 @@ id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	sour
 
 Tabs, newlines, and backslashes in a value are escaped (`\\`, `\n`, `\t`).
 
-`.ics` is RFC 5545 text: all-day events, exclusive `DTEND`, recurring tasks as one event with an `RRULE` taken from the planner's `recur` text. A wait is a `Waiting` all-day event with `TRANSP:TRANSPARENT`. `DTSTAMP` can be fixed with the `dtstamp` query parameter (`YYYYMMDDTHHMMSSZ`). The column contract and the RRULE table live in `core/plan_export.py`.
+`.ics` is RFC 5545 text: all-day events, exclusive `DTEND`, recurring tasks as one event with an `RRULE` taken from the planner's `recur` text. A `recur_rule` season is the same kind of event with `RDATE` sessions instead of an `RRULE` (`docs/recur_rule.md`). A wait is a `Waiting` all-day event with `TRANSP:TRANSPARENT`. `DTSTAMP` can be fixed with the `dtstamp` query parameter (`YYYYMMDDTHHMMSSZ`). The column contract and the RRULE table live in `core/plan_export.py`.
