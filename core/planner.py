@@ -19,7 +19,8 @@ Phases, in order
 2. Recurring occurrences are reserved next and can exceed capacity.
 3. Planning tasks take the earliest remaining capacity.
 4. Sprints are placed on the calendar.
-5. Work tasks take whatever capacity remains.
+5. Wait sequences are placed. A wait uses no capacity.
+6. Work tasks take whatever capacity remains.
 
 No row starts before the intake date. ``habit-reserved`` tasks are not
 scheduled. Task ``status`` is ignored; a done or dropped task is still
@@ -86,6 +87,30 @@ Hour demand is ``est_minutes`` when that is set, otherwise
 minutes go to the earlier days). That demand counts even when it exceeds
 the day cap or the weekly pool.
 
+Wait tasks
+----------
+A task with ``kind`` ``wait`` (or ``type`` ``wait``) is a wait. ``wait_days``
+is how many calendar days it occupies, including blocked dates. Those days
+are a span on the plan: the row runs from the first day through the last.
+The wait adds no hours, so it does not reduce the weekly pool or the day
+cap, and it does not count toward the sprint overlap cap. Other tasks may
+occupy the same dates.
+
+A wait blocks its successors until the day after it ends. Successors are
+the later tasks in a parent-linked group that contains a wait: direct
+children of one parent, ordered by the usual priority, and a child whose
+parent is another task in that group. Each starts the day after the
+previous one ends. A sprint whose children include a wait is that group.
+The sprint is not also placed as a ``sprint_days`` block, so its hours are
+not counted twice. Planning tasks that already gate the sprint still
+finish first. A parent cycle in the group is reported as
+``dependency cycle: ...`` and is not raised.
+
+``est_minutes`` on a wait is ignored. A missing or non-positive
+``wait_days`` leaves the wait unscheduled (``missing wait_days`` or
+``wait_days out of range``). A span that would pass the horizon is
+``no feasible window before horizon``.
+
 Priority
 --------
 Sprints, and separately planning and work, are ordered by goal rank, then
@@ -118,9 +143,11 @@ Output
 ``PlanResult.to_dict()`` / ``to_json()``:
 
 * ``rows``: ``task_id``, ``title``, ``type``, ``start``, ``end``, ``hours``,
-  ``notes``. One row per scheduled task. Recurring tasks get one row per
-  occurrence (``start`` equals ``end``). ``hours`` is allocated hours.
-  ``notes`` is ``missed deadline`` or ``""``.
+  ``notes``, ``wait``. One row per scheduled task. Recurring tasks get one
+  row per occurrence (``start`` equals ``end``). ``hours`` is allocated
+  hours. ``notes`` is ``missed deadline`` or ``""``. ``wait`` is true on a
+  wait row and false on every other row. A wait row has ``type`` ``wait``
+  and ``hours`` 0.
 * ``overload_weeks``: ISO weeks where demand hours are strictly greater
   than capacity hours. Each entry is ``iso_week`` (``YYYY-Www``, ISO year),
   ``demand_hours``, and ``capacity_hours``.
@@ -164,7 +191,8 @@ SPRINT_DAYS_MIN = 1
 SPRINT_DAYS_MAX = 33
 
 _KNOWN_TYPES = frozenset(TASK_TYPES)
-_TYPE_ORDER = {"recurring": 0, "planning": 1, "sprint": 2, "work": 3}
+_PLANNED_TYPES = _KNOWN_TYPES | {"wait"}
+_TYPE_ORDER = {"recurring": 0, "planning": 1, "sprint": 2, "work": 3, "wait": 4}
 
 _WEEKDAYS = {
     "monday": 0,
@@ -210,6 +238,7 @@ class ScheduledRow:
     end: str
     hours: float
     notes: str
+    wait: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -220,6 +249,7 @@ class ScheduledRow:
             "end": self.end,
             "hours": self.hours,
             "notes": self.notes,
+            "wait": self.wait,
         }
 
 
@@ -298,6 +328,8 @@ class _Task:
     sprint_days: int | None
     recur: str | None
     deadline: date | None
+    kind: str | None = None
+    wait_days: int | None = None
 
 
 def plan(
@@ -475,10 +507,18 @@ class _Scheduler:
     def run(self) -> PlanResult:
         self._apply_commitments()
         recurring, planning, sprints, work = self._prepare()
+        components = self._wait_components()
+        held = {
+            task.id
+            for members in components
+            for task in members
+            if task.kind == "wait" or task.type in {"work", "sprint"}
+        }
         self._reserve_recurring(recurring)
         self._schedule_flexible(planning)
-        self._schedule_sprints(sprints)
-        self._schedule_flexible(work)
+        self._schedule_sprints([task for task in sprints if task.id not in held])
+        self._schedule_wait_components(components)
+        self._schedule_flexible([task for task in work if task.id not in held])
         return self._result()
 
     def _prepare(self) -> tuple[list[_Task], list[_Task], list[_Task], list[_Task]]:
@@ -487,13 +527,16 @@ class _Scheduler:
         sprints: list[_Task] = []
         work: list[_Task] = []
         for task in self.tasks:
+            self._normalize_wait(task)
             if task.type == "habit-reserved":
                 self._skip(task, "out of scope")
                 continue
-            if task.type not in _KNOWN_TYPES:
+            if task.type not in _PLANNED_TYPES:
                 self._skip(task, "unknown task type")
                 continue
             self._fill_estimate(task)
+            if task.type == "wait":
+                continue
             if task.type == "recurring":
                 recurring.append(task)
             elif task.type == "planning":
@@ -507,7 +550,14 @@ class _Scheduler:
             group.sort(key=self._priority_key)
         return recurring, planning, sprints, work
 
+    def _normalize_wait(self, task: _Task) -> None:
+        if task.kind == "wait" or task.type == "wait":
+            task.kind = "wait"
+            task.type = "wait"
+
     def _fill_estimate(self, task: _Task) -> None:
+        if task.kind == "wait":
+            return
         # An explicit sprint length with no minutes is 8 hours per sprint day.
         # The spell's 14-day default must not replace that length.
         if (
@@ -577,37 +627,244 @@ class _Scheduler:
 
     def _schedule_sprints(self, tasks: list[_Task]) -> None:
         for task in tasks:
-            if task.sprint_days is None:
-                self._skip(task, "no sprint length")
+            self._place_sprint(task, self.intake)
+
+    def _place_sprint(self, task: _Task, earliest: date) -> None:
+        if task.sprint_days is None:
+            self._skip(task, "no sprint length")
+            return
+        if not SPRINT_DAYS_MIN <= task.sprint_days <= SPRINT_DAYS_MAX:
+            self._skip(task, "sprint_days out of range")
+            return
+        predecessors = self._planning_predecessors(task)
+        missing = [item.id for item in predecessors if item.id not in self.scheduled_end]
+        if missing:
+            self._skip(task, _missing_planning_reason(missing))
+            return
+        start = earliest
+        for item in predecessors:
+            end = self.scheduled_end[item.id]
+            nxt = end + timedelta(days=1)
+            if nxt > start:
+                start = nxt
+        window = self._sprint_window(start, task.sprint_days)
+        if window is None:
+            self._skip(task, "no feasible window before horizon")
+            return
+        total = (
+            task.est_minutes
+            if task.est_minutes is not None
+            else task.sprint_days * DAILY_MINUTES
+        )
+        shares = _spread(total, len(window))
+        for day, minutes in zip(window, shares, strict=True):
+            self._add_demand(day, minutes)
+            self.overlap[day] = self.overlap.get(day, 0) + 1
+        self._add_row(task, window[0], window[-1], total)
+
+    def _wait_components(self) -> list[list[_Task]]:
+        """Parent-linked groups that contain a wait, lowest id first."""
+
+        ids = {task.id for task in self.tasks}
+        adjacent: dict[int, set[int]] = {task_id: set() for task_id in ids}
+        for task in self.tasks:
+            if task.parent_id in ids:
+                adjacent[task.id].add(task.parent_id)
+                adjacent[task.parent_id].add(task.id)
+        seen: set[int] = set()
+        components: list[list[_Task]] = []
+        for task in sorted(self.tasks, key=lambda item: item.id):
+            if task.id in seen:
                 continue
-            if not SPRINT_DAYS_MIN <= task.sprint_days <= SPRINT_DAYS_MAX:
-                self._skip(task, "sprint_days out of range")
+            stack = [task.id]
+            found: set[int] = set()
+            while stack:
+                current = stack.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                found.add(current)
+                stack.extend(adjacent[current] - seen)
+            if not any(self.by_id[task_id].kind == "wait" for task_id in found):
                 continue
-            predecessors = self._planning_predecessors(task)
-            missing = [item.id for item in predecessors if item.id not in self.scheduled_end]
-            if missing:
-                self._skip(task, _missing_planning_reason(missing))
-                continue
-            earliest = self.intake
-            for item in predecessors:
-                end = self.scheduled_end[item.id]
-                nxt = end + timedelta(days=1)
-                if nxt > earliest:
-                    earliest = nxt
-            window = self._sprint_window(earliest, task.sprint_days)
-            if window is None:
-                self._skip(task, "no feasible window before horizon")
-                continue
-            total = (
-                task.est_minutes
-                if task.est_minutes is not None
-                else task.sprint_days * DAILY_MINUTES
+            components.append([self.by_id[task_id] for task_id in sorted(found)])
+        return components
+
+    def _schedule_wait_components(self, components: list[list[_Task]]) -> None:
+        for members in components:
+            self._schedule_wait_component(members)
+
+    def _schedule_wait_component(self, members: list[_Task]) -> None:
+        member_ids = {task.id for task in members}
+        envelopes = [
+            task
+            for task in members
+            if task.type == "sprint"
+            and any(
+                other.parent_id == task.id and other.type != "planning"
+                for other in members
             )
-            shares = _spread(total, len(window))
-            for day, minutes in zip(window, shares, strict=True):
-                self._add_demand(day, minutes)
-                self.overlap[day] = self.overlap.get(day, 0) + 1
-            self._add_row(task, window[0], window[-1], total)
+        ]
+        envelope_ids = {task.id for task in envelopes}
+        placeable = [
+            task
+            for task in members
+            if task.type not in {"planning", "recurring", "habit-reserved"}
+            and task.id not in envelope_ids
+        ]
+        placeable_ids = {task.id for task in placeable}
+        edges: list[tuple[int, int]] = []
+        by_parent: dict[int | None, list[_Task]] = {}
+        for task in placeable:
+            by_parent.setdefault(task.parent_id, []).append(task)
+            parent = self.by_id.get(task.parent_id) if task.parent_id in placeable_ids else None
+            if parent is not None and parent.type != "planning":
+                edges.append((parent.id, task.id))
+        for siblings in by_parent.values():
+            siblings.sort(key=self._priority_key)
+            for previous, nxt in zip(siblings, siblings[1:]):
+                edges.append((previous.id, nxt.id))
+        edges = list(dict.fromkeys(edges))
+        ordered, leftover = _topo(placeable, edges, self._priority_key)
+        cyclic = _cyclic_ids([task.id for task in leftover], edges)
+        cycle_text = ", ".join(str(task_id) for task_id in sorted(cyclic))
+        failed = {task.id for task in leftover}
+        for task in leftover:
+            if task.id in cyclic:
+                self._skip(task, f"dependency cycle: {cycle_text}")
+            else:
+                self._skip(task, self._predecessor_reason(task, edges, failed))
+        for task in ordered:
+            predecessors = self._step_predecessors(task, envelope_ids, edges)
+            earliest = self._earliest_after(task, predecessors)
+            if earliest is None:
+                failed.add(task.id)
+                continue
+            self._place_task(task, earliest)
+            if task.id not in self.scheduled_end:
+                failed.add(task.id)
+        for envelope in envelopes:
+            self._finish_envelope(envelope, members)
+
+    def _step_predecessors(
+        self,
+        task: _Task,
+        envelope_ids: set[int],
+        edges: list[tuple[int, int]],
+    ) -> list[int]:
+        found = [src for src, dst in edges if dst == task.id]
+        parent = self.by_id.get(task.parent_id) if task.parent_id in envelope_ids else None
+        if parent is not None and parent.type == "sprint":
+            found.extend(gate.id for gate in self._planning_predecessors(parent))
+        elif task.type == "sprint":
+            found.extend(
+                gate.id
+                for gate in self._planning_predecessors(task)
+                if gate.id not in envelope_ids
+            )
+        if task.parent_id is not None and task.parent_id not in envelope_ids:
+            parent_task = self.by_id.get(task.parent_id)
+            if parent_task is not None and parent_task.type == "recurring":
+                found.append(parent_task.id)
+        ordered: list[int] = []
+        for task_id in found:
+            if task_id not in ordered:
+                ordered.append(task_id)
+        return ordered
+
+    def _earliest_after(self, task: _Task, predecessors: list[int]) -> date | None:
+        earliest = self.intake
+        missing_plans: list[int] = []
+        missing_other: list[int] = []
+        for task_id in predecessors:
+            if task_id not in self.scheduled_end:
+                pred = self.by_id.get(task_id)
+                if pred is not None and pred.type == "planning":
+                    missing_plans.append(task_id)
+                else:
+                    missing_other.append(task_id)
+                continue
+            nxt = self.scheduled_end[task_id] + timedelta(days=1)
+            if nxt > earliest:
+                earliest = nxt
+        if missing_plans:
+            self._skip(task, _missing_planning_reason(missing_plans))
+            return None
+        if missing_other:
+            self._skip(task, self._missing_predecessor_reason(missing_other))
+            return None
+        if earliest > self.horizon:
+            self._skip(task, "no feasible window before horizon")
+            return None
+        return earliest
+
+    def _predecessor_reason(
+        self,
+        task: _Task,
+        edges: list[tuple[int, int]],
+        failed: set[int],
+    ) -> str:
+        blocking = [src for src, dst in edges if dst == task.id and src in failed]
+        if not blocking:
+            return "predecessor was not scheduled"
+        return self._missing_predecessor_reason(blocking)
+
+    def _missing_predecessor_reason(self, ids: list[int]) -> str:
+        ordered = ", ".join(str(task_id) for task_id in sorted(set(ids)))
+        if len(set(ids)) == 1:
+            return f"predecessor {ordered} was not scheduled"
+        return f"predecessors {ordered} were not scheduled"
+
+    def _finish_envelope(self, envelope: _Task, members: list[_Task]) -> None:
+        placed = any(
+            other.parent_id == envelope.id and other.id in self.scheduled_end
+            for other in members
+        )
+        if placed:
+            return
+        reasons = {row.task_id: row.reason for row in self.unscheduled}
+        for other in members:
+            if other.parent_id == envelope.id and other.id in reasons:
+                self._skip(envelope, reasons[other.id])
+                return
+        self._skip(envelope, "no feasible window before horizon")
+
+    def _place_task(self, task: _Task, earliest: date) -> None:
+        if task.kind == "wait":
+            self._place_wait(task, earliest)
+            return
+        if task.type == "sprint":
+            self._place_sprint(task, earliest)
+            return
+        if task.est_minutes is None:
+            self._skip(task, "no estimate")
+            return
+        chunks = self._pour(task.est_minutes, earliest)
+        if chunks is None:
+            self._skip(task, "insufficient capacity before horizon")
+            return
+        for day, minutes in chunks:
+            self._add_demand(day, minutes)
+        start, end, total = _span(chunks)
+        self._add_row(task, start, end, total)
+
+    def _place_wait(self, task: _Task, earliest: date) -> None:
+        if task.wait_days is None:
+            self._skip(task, "missing wait_days")
+            return
+        if task.wait_days < 1:
+            self._skip(task, "wait_days out of range")
+            return
+        days: list[date] = []
+        cursor = earliest
+        while len(days) < task.wait_days:
+            if cursor > self.horizon:
+                self._skip(task, "no feasible window before horizon")
+                return
+            days.append(cursor)
+            cursor += timedelta(days=1)
+        # Calendar span only. No day load, no weekly demand, no sprint overlap.
+        self._add_row(task, days[0], days[-1], 0, wait=True)
 
     def _sprint_window(self, earliest: date, sprint_days: int) -> list[date] | None:
         cursor = earliest if earliest > self.intake else self.intake
@@ -726,7 +983,15 @@ class _Scheduler:
         key = _week_key(day)
         self.week_demand[key] = self.week_demand.get(key, 0) + minutes
 
-    def _add_row(self, task: _Task, start: date, end: date, minutes: int) -> None:
+    def _add_row(
+        self,
+        task: _Task,
+        start: date,
+        end: date,
+        minutes: int,
+        *,
+        wait: bool = False,
+    ) -> None:
         notes = ""
         if task.deadline is not None and end > task.deadline:
             notes = "missed deadline"
@@ -739,6 +1004,7 @@ class _Scheduler:
                 end=end.isoformat(),
                 hours=_minutes_to_hours(minutes),
                 notes=notes,
+                wait=wait or task.kind == "wait",
             )
         )
         previous = self.scheduled_end.get(task.id)
@@ -844,6 +1110,10 @@ def _coerce_task(item: Any, index: int) -> _Task:
     if est_source is not None and not isinstance(est_source, str):
         est_source = None
     deadline = _optional_deadline(read("deadline"), f"tasks[{index}].deadline")
+    kind = _parse_kind(read("kind"), index)
+    wait_days = _optional_int(read("wait_days"), f"tasks[{index}].wait_days")
+    if wait_days is not None and wait_days < 1:
+        raise PlannerError(f"tasks[{index}].wait_days must be a positive integer")
     return _Task(
         id=task_id,
         title=title,
@@ -855,6 +1125,8 @@ def _coerce_task(item: Any, index: int) -> _Task:
         sprint_days=sprint_days,
         recur=recur,
         deadline=deadline,
+        kind=kind,
+        wait_days=wait_days,
     )
 
 
@@ -1052,6 +1324,79 @@ def _clamp_month_day(year: int, month: int, day: int) -> date:
 def _add_months(year: int, month: int, count: int) -> tuple[int, int]:
     index = year * 12 + (month - 1) + count
     return index // 12, index % 12 + 1
+
+
+def _parse_kind(value: Any, index: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PlannerError(f"tasks[{index}].kind must be 'wait' or null")
+    kind = value.strip().casefold()
+    if not kind:
+        return None
+    if kind != "wait":
+        raise PlannerError(f"tasks[{index}].kind must be 'wait' or null")
+    return "wait"
+
+
+def _topo(
+    nodes: list[_Task],
+    edges: list[tuple[int, int]],
+    priority,
+) -> tuple[list[_Task], list[_Task]]:
+    """Kahn's order. The second list is the unscheduled remainder (a cycle)."""
+
+    node_ids = {task.id for task in nodes}
+    incoming = {task.id: 0 for task in nodes}
+    outgoing: dict[int, list[int]] = {task.id: [] for task in nodes}
+    for src, dst in edges:
+        if src not in node_ids or dst not in node_ids:
+            continue
+        outgoing[src].append(dst)
+        incoming[dst] += 1
+    by_id = {task.id: task for task in nodes}
+    ready = [by_id[task_id] for task_id, count in incoming.items() if count == 0]
+    ready.sort(key=priority)
+    ordered: list[_Task] = []
+    while ready:
+        current = ready.pop(0)
+        ordered.append(current)
+        for nxt in outgoing[current.id]:
+            incoming[nxt] -= 1
+            if incoming[nxt] == 0:
+                ready.append(by_id[nxt])
+        ready.sort(key=priority)
+    leftover = [by_id[task_id] for task_id, count in incoming.items() if count > 0]
+    leftover.sort(key=lambda task: task.id)
+    return ordered, leftover
+
+
+def _cyclic_ids(leftover: list[int], edges: list[tuple[int, int]]) -> set[int]:
+    """Nodes in ``leftover`` that sit on a directed cycle."""
+
+    ids = set(leftover)
+    adjacent: dict[int, list[int]] = {task_id: [] for task_id in ids}
+    for src, dst in edges:
+        if src in ids and dst in ids:
+            adjacent[src].append(dst)
+    color = {task_id: 0 for task_id in ids}
+    cyclic: set[int] = set()
+
+    def walk(node: int, stack: list[int]) -> None:
+        color[node] = 1
+        stack.append(node)
+        for nxt in adjacent[node]:
+            if color[nxt] == 1:
+                cyclic.update(stack[stack.index(nxt) :])
+            elif color[nxt] == 0:
+                walk(nxt, stack)
+        stack.pop()
+        color[node] = 2
+
+    for task_id in leftover:
+        if color[task_id] == 0:
+            walk(task_id, [])
+    return cyclic
 
 
 def _missing_planning_reason(ids: list[int]) -> str:

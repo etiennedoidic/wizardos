@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,7 @@ QUERY = (
     "&blocked_dates=2026-01-07,2026-01-21"
     "&dtstamp=20260115T120000Z"
 )
-HEADER = "id\ttitle\tcategory\ttype\tstart\tend\th_per_week\test_source\tgoal\tdepends_on\tcost\tsource_note"
+HEADER = "id\ttitle\tcategory\ttype\tstart\tend\th_per_week\test_source\tgoal\tdepends_on\tcost\tsource_note\twait"
 
 
 def build_kit_store() -> Store:
@@ -236,31 +237,31 @@ class KitExportTests(unittest.TestCase):
         for line in lines:
             self.assertEqual(line.count("\t"), len(TSV_COLUMNS) - 1)
         self.assertIn(
-            "4\tMonday review\tHealth\trecurring\t2026-01-05\t2026-01-05\t1\tfixture\tStay loose\t\t\t",
+            "4\tMonday review\tHealth\trecurring\t2026-01-05\t2026-01-05\t1\tfixture\tStay loose\t\t\t\tfalse",
             lines,
         )
         self.assertIn(
-            "1\tOutline the kit\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t4\tfixture\tShip the kit\t\t2000\talpha\\tbeta\\ncafé, extra",
+            "1\tOutline the kit\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t4\tfixture\tShip the kit\t\t2000\talpha\\tbeta\\ncafé, extra\tfalse",
             lines,
         )
         self.assertIn(
-            "2\tBuild, phase; one\tWorkshop\tsprint\t2026-01-06\t2026-01-09\t24\tfixture\tShip the kit\t1,3\t2000\tsynth\\\\kit",
+            "2\tBuild, phase; one\tWorkshop\tsprint\t2026-01-06\t2026-01-09\t24\tfixture\tShip the kit\t1,3\t2000\tsynth\\\\kit\tfalse",
             lines,
         )
         self.assertIn(
-            "3\tChecklist\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t2\tfixture\tShip the kit\t2\t2000\t",
+            "3\tChecklist\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t2\tfixture\tShip the kit\t2\t2000\t\tfalse",
             lines,
         )
         self.assertIn(
-            "6\tWrite the blurb\tWorkshop\twork\t2026-01-12\t2026-01-12\t3\tfixture\tShip the kit\t2\t2000\tplain",
+            "6\tWrite the blurb\tWorkshop\twork\t2026-01-12\t2026-01-12\t3\tfixture\tShip the kit\t2\t2000\tplain\tfalse",
             lines,
         )
         self.assertIn(
-            "7\tCafé ping\tHealth\trecurring\t2026-01-14\t2026-01-14\t0.5\tfixture\tStay loose\t\t\t",
+            "7\tCafé ping\tHealth\trecurring\t2026-01-14\t2026-01-14\t0.5\tfixture\tStay loose\t\t\t\tfalse",
             lines,
         )
         self.assertIn(
-            "5\tMonth end\tHealth\trecurring\t2026-01-31\t2026-01-31\t1.5\tfixture\tStay loose\t\t\t",
+            "5\tMonth end\tHealth\trecurring\t2026-01-31\t2026-01-31\t1.5\tfixture\tStay loose\t\t\t\tfalse",
             lines,
         )
         self.assertNotIn("Do not export", text)
@@ -784,6 +785,121 @@ class RouteTests(unittest.TestCase):
         assert isinstance(result["body"], bytes)
         payload = json.loads(result["body"])
         self.assertEqual([row["title"] for row in payload["rows"]], ["Margin note"])
+
+
+class WaitExportTests(unittest.TestCase):
+    """A keyboard sprint's wait step is flagged in json, tsv, and ics."""
+
+    def test_json_tsv_and_ics_flag_the_wait(self) -> None:
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        music = store.create_category("Music", plan="keys", sort_order=0)
+        goal = store.create_goal(music.id, "Sell the keyboard")
+        sprint = store.create_task(
+            "Keyboard sprint",
+            "sprint",
+            goal_id=goal.id,
+            sprint_days=5,
+            est_minutes=2400,
+            est_source="fixture",
+        )
+        store.create_task(
+            "Diagnose",
+            "work",
+            goal_id=goal.id,
+            parent_id=sprint.id,
+            est_minutes=480,
+            est_source="fixture",
+        )
+        store.create_task(
+            "Order parts",
+            "work",
+            goal_id=goal.id,
+            parent_id=sprint.id,
+            est_minutes=480,
+            est_source="fixture",
+        )
+        waiting = store.create_task(
+            "Parts arrive by mail",
+            "work",
+            goal_id=goal.id,
+            parent_id=sprint.id,
+            kind="Wait",
+            wait_days=7,
+            est_minutes=480,
+            est_source="fixture",
+        )
+        self.assertEqual(waiting.kind, "wait")
+        self.assertEqual(waiting.wait_days, 7)
+        store.create_task(
+            "Fix",
+            "work",
+            goal_id=goal.id,
+            parent_id=sprint.id,
+            est_minutes=480,
+            est_source="fixture",
+        )
+        store.create_task(
+            "Sell",
+            "work",
+            goal_id=goal.id,
+            parent_id=sprint.id,
+            est_minutes=480,
+            est_source="fixture",
+        )
+        router = _Router()
+        register(router)
+        query = (
+            "intake_date=2026-01-05&horizon_end=2026-02-01"
+            "&hours_per_week=40&dtstamp=20260115T120000Z"
+        )
+        config = _Config(store)
+        body = _invoke(router, "GET", f"/api/plan/keys.json?{query}", config)
+        self.assertEqual(body["status"], 200)
+        assert isinstance(body["body"], bytes)
+        payload = json.loads(body["body"])
+        wait_rows = [row for row in payload["rows"] if row["wait"] is True]
+        self.assertEqual(len(wait_rows), 1)
+        self.assertEqual(wait_rows[0]["title"], "Parts arrive by mail")
+        self.assertEqual(wait_rows[0]["type"], "wait")
+        self.assertEqual(wait_rows[0]["hours"], 0.0)
+        self.assertEqual(wait_rows[0]["start"], "2026-01-07")
+        self.assertEqual(wait_rows[0]["end"], "2026-01-13")
+        self.assertTrue(all(row["wait"] is False for row in payload["rows"] if row is not wait_rows[0]))
+
+        tsv = _invoke(router, "GET", f"/api/plan/keys.tsv?{query}", config)
+        assert isinstance(tsv["body"], bytes)
+        text = tsv["body"].decode("utf-8")
+        header = text.splitlines()[0].split("\t")
+        self.assertEqual(header[-1], "wait")
+        self.assertEqual(header, list(TSV_COLUMNS))
+        wait_line = next(line for line in text.splitlines() if line.startswith(f"{waiting.id}\t"))
+        cells = wait_line.split("\t")
+        self.assertEqual(cells[header.index("type")], "wait")
+        self.assertEqual(cells[header.index("wait")], "true")
+        self.assertEqual(cells[header.index("h_per_week")], "0")
+        self.assertTrue(any(line.endswith("\tfalse") for line in text.splitlines()[1:]))
+
+        ics = _invoke(router, "GET", f"/api/plan/keys.ics?{query}", config)
+        assert isinstance(ics["body"], bytes)
+        calendar = ics["body"].decode("utf-8").replace("\r\n ", "").replace("\r\n\t", "")
+        self.assertIn("SUMMARY:Waiting", calendar)
+        self.assertIn("TRANSP:TRANSPARENT", calendar)
+        self.assertIn("DTSTART;VALUE=DATE:20260107", calendar)
+        self.assertIn("DTEND;VALUE=DATE:20260114", calendar)
+        self.assertEqual(calendar.count("TRANSP:TRANSPARENT"), 1)
+        waiting_event = calendar.split("SUMMARY:Waiting", 1)[1].split("END:VEVENT", 1)[0]
+        self.assertNotIn("RRULE", waiting_event)
+        self.assertIn("VALUE=DATE", calendar)
+
+    def test_wait_days_must_be_positive(self) -> None:
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        area = store.create_category("Music", plan="keys")
+        with self.assertRaises(ValueError):
+            store.create_task("Nope", "work", category_id=area.id, kind="later")
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.create_task("Nope", "work", category_id=area.id, kind="wait", wait_days=0)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ _TASK_FIELDS = frozenset(
         "est_source",
         "sprint_days",
         "recur",
+        "kind",
+        "wait_days",
         "start",
         "end",
     }
@@ -61,6 +63,8 @@ _TASK_NULLABLE = frozenset(
         "est_source",
         "sprint_days",
         "recur",
+        "kind",
+        "wait_days",
         "start",
         "end",
     }
@@ -112,6 +116,8 @@ class Task:
     est_source: str | None
     sprint_days: int | None
     recur: str | None
+    kind: str | None
+    wait_days: int | None
     start: str | None
     end: str | None
     created_at: str
@@ -182,7 +188,23 @@ class Store:
     def init_schema(self) -> None:
         """Create tables and indexes from schema.sql if they are missing."""
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self._ensure_task_columns()
         self.conn.execute("PRAGMA foreign_keys = ON")
+
+    def _ensure_task_columns(self) -> None:
+        """Add task columns introduced after the first schema.
+
+        ``CREATE TABLE IF NOT EXISTS`` does not alter a table that already
+        exists. New databases get the columns from schema.sql; an older
+        file gets them here. Adding a column that is already present is a
+        no-op.
+        """
+
+        have = {row[1] for row in self.conn.execute("PRAGMA table_info(task)")}
+        if "kind" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN kind TEXT")
+        if "wait_days" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN wait_days INTEGER")
 
     def close(self) -> None:
         self.conn.close()
@@ -302,6 +324,8 @@ class Store:
         est_source: str | None = None,
         sprint_days: int | None = None,
         recur: str | None = None,
+        kind: str | None = None,
+        wait_days: int | None = None,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -332,6 +356,8 @@ class Store:
                     "est_source": est_source,
                     "sprint_days": sprint_days,
                     "recur": recur,
+                    "kind": _wait_kind(kind),
+                    "wait_days": wait_days,
                     "start": start,
                     "end": end,
                 },
@@ -369,6 +395,8 @@ class Store:
 
     def update_task(self, task_id: int, **fields: Any) -> Task:
         data = _changes("task", fields, _TASK_FIELDS, _TASK_NULLABLE)
+        if "kind" in data:
+            data["kind"] = _wait_kind(data["kind"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -714,6 +742,16 @@ class Store:
             if row is None:
                 raise KeyError(f"task {current}")
             current = row["parent_id"]
+
+
+def _wait_kind(kind: str | None) -> str | None:
+    """Store ``wait`` or null. Any other kind is rejected before SQLite."""
+
+    if kind is None:
+        return None
+    if isinstance(kind, str) and kind.strip().casefold() == "wait":
+        return "wait"
+    raise ValueError("kind must be 'wait' or null")
 
 
 def _now() -> str:

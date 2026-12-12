@@ -41,6 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_goal_category ON goal (category_id);
 -- sprint_days, when set, is an integer from 1 to 33 inclusive.
 -- parent_id is a subtask link. source_note and source_anchor record
 -- where an imported task came from.
+-- kind is 'wait' for a wait step (no work). wait_days is its calendar length.
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY,
     goal_id INTEGER REFERENCES goal (id) ON DELETE RESTRICT,
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS task (
     est_source TEXT,
     sprint_days INTEGER CHECK (sprint_days IS NULL OR sprint_days BETWEEN 1 AND 33),
     recur TEXT,
+    kind TEXT CHECK (kind IS NULL OR kind = 'wait'),
+    wait_days INTEGER CHECK (wait_days IS NULL OR wait_days >= 1),
     start TEXT CHECK (start IS NULL OR datetime(start) IS NOT NULL),
     "end" TEXT CHECK ("end" IS NULL OR datetime("end") IS NOT NULL),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
