@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from wizardos.core.grimoire import (
+from core.grimoire import (
     API_PREFIX,
     HEADER_BEGIN,
     HEADER_FIELDS,
@@ -437,7 +437,7 @@ class AtomicAndThreadTest(GrimoireTestCase):
         def boom(src: object, dst: object) -> None:
             raise OSError("disk full")
 
-        with mock.patch("wizardos.core.grimoire.os.replace", boom):
+        with mock.patch("core.grimoire.os.replace", boom):
             with self.assertRaises(OSError):
                 self.store.update("durable", 1, author="human", body="v2")
         self.assertEqual(self.path_for("durable").read_bytes(), before)
@@ -599,7 +599,7 @@ class DataDirTest(unittest.TestCase):
 
 
 class _Config:
-    """Stand-in for ``wizardos.core.server.ServerConfig`` (data_dir only)."""
+    """Stand-in for ``core.server.ServerConfig`` (data_dir only)."""
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -630,7 +630,7 @@ class _FakeRouter:
     """Minimal ``Router.add`` / lookup used by ``register(router)``.
 
     Patterns must sit under ``/api/``. ``{name}`` captures one segment.
-    This is not a copy of ``wizardos.core.server``; that module is not on
+    This is not a copy of ``core.server``; that module is not on
     this branch.
     """
 
