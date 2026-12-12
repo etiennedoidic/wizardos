@@ -4,7 +4,10 @@
 -- Requires SQLite 3.37+ (STRICT tables), which ships with Python 3.12.
 
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+-- user_version 2 adds the budget table and the oplog entity 'budget'.
+-- SQLite cannot alter a CHECK, so Store.init_schema rebuilds oplog when
+-- an older database still lists only category, goal, task, and purchase.
+PRAGMA user_version = 2;
 
 CREATE TABLE IF NOT EXISTS category (
     id INTEGER PRIMARY KEY,
@@ -72,8 +75,8 @@ CREATE INDEX IF NOT EXISTS idx_task_parent ON task (parent_id);
 CREATE INDEX IF NOT EXISTS idx_task_type ON task (type);
 CREATE INDEX IF NOT EXISTS idx_task_status ON task (status);
 
--- Budget ledger. amount is an integer in minor currency units (cents for USD).
--- date is a calendar day, YYYY-MM-DD.
+-- Purchases (spent). amount is an integer in minor currency units (cents
+-- for USD) and may be negative for a refund. date is YYYY-MM-DD.
 CREATE TABLE IF NOT EXISTS purchase (
     id INTEGER PRIMARY KEY,
     category_id INTEGER REFERENCES category (id) ON DELETE RESTRICT,
@@ -90,12 +93,39 @@ CREATE INDEX IF NOT EXISTS idx_purchase_category ON purchase (category_id);
 CREATE INDEX IF NOT EXISTS idx_purchase_goal ON purchase (goal_id);
 CREATE INDEX IF NOT EXISTS idx_purchase_date ON purchase (date);
 
+-- A budget is a cap in minor units for one currency. month is YYYY-MM, or
+-- NULL when the cap is not tied to one calendar month. Spent is the sum of
+-- purchase.amount in the same currency: a goal cap counts that goal, a
+-- category cap with no goal counts that category, and a cap with neither
+-- counts every purchase in the currency.
+CREATE TABLE IF NOT EXISTS budget (
+    id INTEGER PRIMARY KEY,
+    category_id INTEGER REFERENCES category (id) ON DELETE RESTRICT,
+    goal_id INTEGER REFERENCES goal (id) ON DELETE RESTRICT,
+    amount INTEGER NOT NULL CHECK (amount >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD' CHECK (length(trim(currency)) > 0),
+    month TEXT CHECK (
+        month IS NULL
+        OR (
+            length(month) = 7
+            AND substr(month, 5, 1) = '-'
+            AND date(month || '-01') IS NOT NULL
+        )
+    ),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_budget_category ON budget (category_id);
+CREATE INDEX IF NOT EXISTS idx_budget_goal ON budget (goal_id);
+CREATE INDEX IF NOT EXISTS idx_budget_month ON budget (month);
+
 -- One row per create, update, or delete. payload is the record as JSON text.
 CREATE TABLE IF NOT EXISTS oplog (
     id INTEGER PRIMARY KEY,
     timestamp TEXT NOT NULL,
     op TEXT NOT NULL CHECK (op IN ('create', 'update', 'delete')),
-    entity TEXT NOT NULL CHECK (entity IN ('category', 'goal', 'task', 'purchase')),
+    entity TEXT NOT NULL CHECK (entity IN ('category', 'goal', 'task', 'purchase', 'budget')),
     entity_id INTEGER NOT NULL,
     payload TEXT NOT NULL CHECK (json_valid(payload))
 ) STRICT;
