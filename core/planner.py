@@ -127,6 +127,17 @@ not scheduled, and the reason is ``wait_text: ...``. A cycle is reported
 as ``dependency cycle: ...`` and is not raised. An id that is not in the
 task set is ``depends on unknown task ...``.
 
+Plan later
+----------
+``plan_later`` true on a step inserts one placeholder planning task
+immediately before that step. A missing key or false does not. The
+placeholder is titled ``Plan later``, takes the planning default of 3
+days (24 hours), and records ``est_source`` ``default``. No other input
+is required. The step depends on that placeholder, so it starts the day
+after the placeholder ends. Other predecessors, including waits, still
+apply: the placeholder begins once those are done, and the step follows
+it. Rank inside the category is unchanged.
+
 Priority
 --------
 Sprints, and separately planning and work, are ordered by the plan's goal
@@ -211,6 +222,9 @@ if _SPELL_PATH not in sys.path:
 from estimate_task_duration import HOURS_PER_DAY, estimate_task_duration  # noqa: E402
 
 DAILY_MINUTES = HOURS_PER_DAY * 60
+PLAN_LATER_DAYS = 3
+PLAN_LATER_TITLE = "Plan later"
+PLAN_LATER_SOURCE = "default"
 MAX_CONCURRENT_SPRINTS = 2
 SPRINT_DAYS_MIN = 1
 SPRINT_DAYS_MAX = 33
@@ -360,6 +374,8 @@ class _Task:
     depends_on: tuple[int, ...] = ()
     wait_text: str | None = None
     task_rank: int | None = None
+    plan_later: bool = False
+    plan_later_for: int | None = None
 
 
 def plan(
@@ -535,6 +551,11 @@ class _Scheduler:
         self.scheduled_end: dict[int, date] = {}
         self.deferred: set[int] = set()
         self.pending_envelopes: list[tuple[_Task, list[_Task]]] = []
+        self.plan_later_for = {
+            task.plan_later_for: task
+            for task in tasks
+            if task.plan_later_for is not None
+        }
 
     def run(self) -> PlanResult:
         self._apply_commitments()
@@ -549,7 +570,13 @@ class _Scheduler:
             if task.kind == "wait" or task.type in {"work", "sprint"}
         }
         self._reserve_recurring([task for task in recurring if task.id not in self.deferred])
-        self._schedule_flexible([task for task in planning if task.id not in self.deferred])
+        self._schedule_flexible(
+            [
+                task
+                for task in planning
+                if task.id not in self.deferred and task.plan_later_for is None
+            ]
+        )
         self._schedule_sprints(
             [task for task in sprints if task.id not in held and task.id not in self.deferred]
         )
@@ -560,6 +587,7 @@ class _Scheduler:
         self._schedule_deferred(later)
         for envelope, members in self.pending_envelopes:
             self._finish_envelope(envelope, members)
+        self._close_plan_later()
         return self._result()
 
     def _prepare(self) -> tuple[list[_Task], list[_Task], list[_Task], list[_Task]]:
@@ -631,7 +659,9 @@ class _Scheduler:
 
     def _reserve_recurring(self, tasks: list[_Task]) -> None:
         for task in tasks:
-            earliest = self._push_earliest(task, self.intake)
+            if task.id in self.scheduled_end:
+                continue
+            earliest = self._open_after_plan_later(task, self.intake)
             if earliest is None:
                 continue
             if task.recur_rule is not None:
@@ -682,24 +712,36 @@ class _Scheduler:
 
     def _schedule_flexible(self, tasks: list[_Task]) -> None:
         for task in tasks:
-            if task.est_minutes is None:
+            if task.id in self.scheduled_end:
+                continue
+            if task.est_minutes is None and self.plan_later_for.get(task.id) is None:
                 self._skip(task, "no estimate")
                 continue
-            earliest = self._push_earliest(task, self.intake)
+            earliest = self._open_after_plan_later(task, self.intake)
             if earliest is None:
                 continue
-            chunks = self._pour(task.est_minutes, earliest)
-            if chunks is None:
-                self._skip(task, "insufficient capacity before horizon")
-                continue
-            for day, minutes in chunks:
-                self._add_demand(day, minutes)
-            start, end, total = _span(chunks)
-            self._add_row(task, start, end, total)
+            self._commit_flexible(task, earliest)
+
+    def _commit_flexible(self, task: _Task, earliest: date) -> None:
+        if task.id in self.scheduled_end:
+            return
+        if task.est_minutes is None:
+            self._skip(task, "no estimate")
+            return
+        chunks = self._pour(task.est_minutes, earliest)
+        if chunks is None:
+            self._skip(task, "insufficient capacity before horizon")
+            return
+        for day, minutes in chunks:
+            self._add_demand(day, minutes)
+        start, end, total = _span(chunks)
+        self._add_row(task, start, end, total)
 
     def _schedule_sprints(self, tasks: list[_Task]) -> None:
         for task in tasks:
-            earliest = self._push_earliest(task, self.intake)
+            if task.id in self.scheduled_end:
+                continue
+            earliest = self._open_after_plan_later(task, self.intake)
             if earliest is None:
                 continue
             self._place_sprint(task, earliest)
@@ -913,7 +955,9 @@ class _Scheduler:
         self._skip(envelope, "no feasible window before horizon")
 
     def _place_task(self, task: _Task, earliest: date) -> None:
-        earliest = self._push_earliest(task, earliest)
+        if task.id in self.scheduled_end:
+            return
+        earliest = self._open_after_plan_later(task, earliest)
         if earliest is None:
             return
         if task.kind == "wait":
@@ -1151,10 +1195,13 @@ class _Scheduler:
             for task_id in sorted(cyclic):
                 self._skip(self.by_id[task_id], f"dependency cycle: {text}")
                 blocked.add(task_id)
+        gates = {task.id for task in self.tasks if task.plan_later_for is not None}
         later = [
             task
             for task in self.tasks
-            if task.depends_on and task.id not in blocked
+            if task.depends_on
+            and task.id not in blocked
+            and any(dep not in gates for dep in task.depends_on)
         ]
         later.sort(key=self._priority_key)
         return blocked, later
@@ -1179,20 +1226,73 @@ class _Scheduler:
             else:
                 self._skip(task, self._predecessor_reason(task, edges, failed))
         for task in ordered:
+            if task.id in self.scheduled_end:
+                continue
             if task.type == "recurring":
                 self._reserve_recurring([task])
                 continue
             self._place_task(task, self.intake)
 
-    def _push_earliest(self, task: _Task, earliest: date) -> date | None:
-        if not task.depends_on:
+    def _open_after_plan_later(self, task: _Task, earliest: date) -> date | None:
+        """Place this step's Plan later block, then return the step's first day."""
+
+        gate = self.plan_later_for.get(task.id)
+        if gate is None:
+            return self._push_earliest(task, earliest)
+        earliest = self._push_earliest(task, earliest, ignore={gate.id})
+        if earliest is None:
+            return None
+        if gate.id not in self.scheduled_end:
+            self._commit_flexible(gate, earliest)
+        if gate.id not in self.scheduled_end:
+            if not any(row.task_id == task.id for row in self.unscheduled):
+                reason = next(
+                    (row.reason for row in reversed(self.unscheduled) if row.task_id == gate.id),
+                    "plan later was not scheduled",
+                )
+                self._skip(task, reason)
+            return None
+        return self._push_earliest(task, earliest)
+
+    def _close_plan_later(self) -> None:
+        """Report a placeholder whose step never asked for it."""
+
+        reported = {row.task_id for row in self.unscheduled}
+        for task in self.tasks:
+            if task.plan_later_for is None:
+                continue
+            if task.id in self.scheduled_end or task.id in reported:
+                continue
+            reason = next(
+                (
+                    row.reason
+                    for row in self.unscheduled
+                    if row.task_id == task.plan_later_for
+                ),
+                "plan later step was not scheduled",
+            )
+            self._skip(task, reason)
+
+    def _push_earliest(
+        self,
+        task: _Task,
+        earliest: date,
+        *,
+        ignore: set[int] | None = None,
+    ) -> date | None:
+        deps = [
+            dep
+            for dep in task.depends_on
+            if ignore is None or dep not in ignore
+        ]
+        if not deps:
             return earliest
-        unknown = [dep for dep in task.depends_on if dep not in self.by_id]
+        unknown = [dep for dep in deps if dep not in self.by_id]
         if unknown:
             self._skip(task, _unknown_dependency_reason(unknown))
             return None
         missing: list[int] = []
-        for dep in task.depends_on:
+        for dep in deps:
             if dep not in self.scheduled_end:
                 missing.append(dep)
                 continue
@@ -1250,7 +1350,7 @@ def _normalize_tasks(tasks: Store | Sequence[Any]) -> list[_Task]:
             raise PlannerError(f"duplicate task id: {task.id}")
         seen.add(task.id)
         normalized.append(task)
-    return normalized
+    return _expand_plan_later(normalized)
 
 
 def _coerce_task(item: Any, index: int) -> _Task:
@@ -1296,6 +1396,7 @@ def _coerce_task(item: Any, index: int) -> _Task:
     depends_on = _parse_depends(read("depends_on"), index)
     wait_text = _parse_wait_text(read("wait_text"), index)
     task_rank = _parse_task_rank(read("goal_rank"), index)
+    plan_later = _parse_plan_later(read("plan_later"), index)
     return _Task(
         id=task_id,
         title=title,
@@ -1314,6 +1415,7 @@ def _coerce_task(item: Any, index: int) -> _Task:
         depends_on=depends_on,
         wait_text=wait_text,
         task_rank=task_rank,
+        plan_later=plan_later,
     )
 
 
@@ -1584,6 +1686,80 @@ def _cyclic_ids(leftover: list[int], edges: list[tuple[int, int]]) -> set[int]:
         if color[task_id] == 0:
             walk(task_id, [])
     return cyclic
+
+
+def _expand_plan_later(tasks: list[_Task]) -> list[_Task]:
+    """Insert one Plan later placeholder before each flagged step.
+
+    Placeholder ids are ``max(id) + 1`` upward, in step-id order. The step
+    depends on its placeholder. The placeholder itself has no dependencies,
+    so it can be placed immediately before the step once the step's other
+    predecessors have ended.
+    """
+
+    links = plan_later_placeholder_ids(tasks)
+    if not links:
+        return tasks
+    by_id = {task.id: task for task in tasks}
+    created: list[_Task] = []
+    for step_id, placeholder_id in sorted(links.items(), key=lambda item: item[1]):
+        task = by_id[step_id]
+        created.append(
+            _Task(
+                id=placeholder_id,
+                title=PLAN_LATER_TITLE,
+                type="planning",
+                goal_id=task.goal_id,
+                parent_id=None,
+                est_minutes=PLAN_LATER_DAYS * DAILY_MINUTES,
+                est_source=PLAN_LATER_SOURCE,
+                sprint_days=None,
+                recur=None,
+                deadline=task.deadline,
+                category_id=task.category_id,
+                depends_on=(),
+                task_rank=task.task_rank,
+                plan_later=False,
+                plan_later_for=task.id,
+            )
+        )
+        task.depends_on = task.depends_on + (placeholder_id,)
+    return tasks + created
+
+
+def plan_later_placeholder_ids(tasks: Sequence[Any]) -> dict[int, int]:
+    """Map each ``plan_later`` step id to the placeholder id ``plan`` inserts."""
+
+    flagged: list[int] = []
+    seen: list[int] = []
+    for index, item in enumerate(tasks):
+        if isinstance(item, Mapping):
+            task_id = item.get("id")
+            flagged_value = item.get("plan_later")
+        else:
+            task_id = getattr(item, "id", None)
+            flagged_value = getattr(item, "plan_later", None)
+        if task_id is None:
+            continue
+        parsed = _require_int(task_id, f"tasks[{index}].id")
+        seen.append(parsed)
+        if _parse_plan_later(flagged_value, index):
+            flagged.append(parsed)
+    if not flagged or not seen:
+        return {}
+    flagged.sort()
+    next_id = max(seen) + 1
+    return {step_id: next_id + offset for offset, step_id in enumerate(flagged)}
+
+
+def _parse_plan_later(value: Any, index: int) -> bool:
+    if value is None or value is False:
+        return False
+    if value is True:
+        return True
+    if isinstance(value, int) and value in (0, 1):
+        return value == 1
+    raise PlannerError(f"tasks[{index}].plan_later must be true or false")
 
 
 def _parse_depends(value: Any, index: int) -> tuple[int, ...]:

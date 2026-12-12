@@ -56,8 +56,9 @@ Column            Meaning
 ``depends_on``    Comma-separated task ids, ascending, no spaces. Explicit
                   ``depends_on`` ids that are in this plan, the parent id
                   when that parent is in this plan, plus, for a sprint, the
-                  planning tasks that gate it. Empty when there are none.
-                  An id that is not in the plan is omitted.
+                  planning tasks that gate it. A ``plan_later`` step also
+                  lists its ``Plan later`` placeholder. Empty when there
+                  are none. An id that is not in the plan is omitted.
 ``cost``          Sum of linked ``purchase.amount`` values (integer minor
                   units, cents when the currency is USD). A task with a goal
                   is linked to purchases with that ``goal_id``. A task with
@@ -177,7 +178,16 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from core.planner import PlanResult, PlannerError, _Recur, _parse_recur, plan
+from core.planner import (
+    PLAN_LATER_SOURCE,
+    PLAN_LATER_TITLE,
+    PlanResult,
+    PlannerError,
+    _Recur,
+    _parse_recur,
+    plan,
+    plan_later_placeholder_ids,
+)
 from core.tasks import Store, Task
 
 # Importing the planner inserts the spell directory on sys.path.
@@ -307,6 +317,7 @@ def schedule_plan(
         row.id: _task_meta(row, by_id, purchases, category_name, goal_name, past_durations)
         for row in tasks
     }
+    meta = _with_plan_later(tasks, meta)
     return ScheduledPlan(plan_id=plan_id, result=result, tasks=meta)
 
 
@@ -394,6 +405,7 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "depends_on": list(task.depends_on),
         "wait_text": task.wait_text,
         "goal_rank": task.goal_rank,
+        "plan_later": task.plan_later,
     }
 
 
@@ -425,6 +437,46 @@ def _task_meta(
         cost=_cost(task, purchases),
         uses_recur_rule=bool(task.recur_rule),
     )
+
+
+def _with_plan_later(
+    tasks: Sequence[Task],
+    meta: dict[int, TaskMeta],
+) -> dict[int, TaskMeta]:
+    """Add Plan later rows and point each flagged step at its placeholder."""
+
+    links = plan_later_placeholder_ids(tasks)
+    if not links:
+        return meta
+    merged = dict(meta)
+    for step_id, placeholder_id in links.items():
+        step = merged[step_id]
+        merged[step_id] = TaskMeta(
+            id=step.id,
+            title=step.title,
+            type=step.type,
+            category=step.category,
+            goal=step.goal,
+            est_source=step.est_source,
+            source_note=step.source_note,
+            recur=step.recur,
+            depends_on=tuple(sorted(set(step.depends_on) | {placeholder_id})),
+            cost=step.cost,
+            uses_recur_rule=step.uses_recur_rule,
+        )
+        merged[placeholder_id] = TaskMeta(
+            id=placeholder_id,
+            title=PLAN_LATER_TITLE,
+            type="planning",
+            category=step.category,
+            goal=step.goal,
+            est_source=PLAN_LATER_SOURCE,
+            source_note="",
+            recur=None,
+            depends_on=(),
+            cost="",
+        )
+    return merged
 
 
 def _est_source(task: Task, past_durations: str | None) -> str:

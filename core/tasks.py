@@ -53,6 +53,7 @@ _TASK_FIELDS = frozenset(
         "depends_on",
         "wait_text",
         "goal_rank",
+        "plan_later",
         "start",
         "end",
     }
@@ -131,6 +132,7 @@ class Task:
     depends_on: tuple[int, ...]
     wait_text: str | None
     goal_rank: int | None
+    plan_later: bool
     start: str | None
     end: str | None
     created_at: str
@@ -226,6 +228,10 @@ class Store:
             self.conn.execute("ALTER TABLE task ADD COLUMN wait_text TEXT")
         if "goal_rank" not in have:
             self.conn.execute("ALTER TABLE task ADD COLUMN goal_rank INTEGER")
+        if "plan_later" not in have:
+            self.conn.execute(
+                "ALTER TABLE task ADD COLUMN plan_later INTEGER NOT NULL DEFAULT 0"
+            )
 
     def close(self) -> None:
         self.conn.close()
@@ -351,6 +357,7 @@ class Store:
         depends_on: Any = None,
         wait_text: str | None = None,
         goal_rank: int | None = None,
+        plan_later: bool = False,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -387,6 +394,7 @@ class Store:
                     "depends_on": _dump_depends(depends_on),
                     "wait_text": _clean_wait_text(wait_text),
                     "goal_rank": _clean_goal_rank(goal_rank),
+                    "plan_later": _clean_plan_later(plan_later),
                     "start": start,
                     "end": end,
                 },
@@ -434,6 +442,8 @@ class Store:
             data["wait_text"] = _clean_wait_text(data["wait_text"])
         if "goal_rank" in data:
             data["goal_rank"] = _clean_goal_rank(data["goal_rank"])
+        if "plan_later" in data:
+            data["plan_later"] = _clean_plan_later(data["plan_later"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -853,6 +863,7 @@ def _from_row(cls: type[T], row: sqlite3.Row) -> T:
     data = {name: row[name] for name in cls.__dataclass_fields__}  # type: ignore[attr-defined]
     if cls is Task:
         data["depends_on"] = _load_depends(data.get("depends_on"))
+        data["plan_later"] = bool(data.get("plan_later"))
     return cls(**data)
 
 
@@ -901,6 +912,16 @@ def _clean_wait_text(value: Any) -> str | None:
         raise ValueError("wait_text must be a string or null")
     text = value.strip()
     return text or None
+
+
+def _clean_plan_later(value: Any) -> int:
+    if value is None or value is False:
+        return 0
+    if value is True:
+        return 1
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    raise ValueError("plan_later must be true or false")
 
 
 def _clean_goal_rank(value: Any) -> int | None:
