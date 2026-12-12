@@ -27,9 +27,10 @@ planner row, in the planner's row order. Unscheduled tasks are omitted
 (they are in the JSON). The header is exactly::
 
     id, title, category, type, start, end, h_per_week, est_source,
-    goal, depends_on, cost, source_note
+    goal, depends_on, cost, source_note, wait
 
-separated by tab characters. Columns are not added, renamed, or reordered.
+separated by tab characters. ``wait`` is the last column. The earlier
+columns stay in this order.
 
 ================  ============================================================
 Column            Meaning
@@ -37,9 +38,10 @@ Column            Meaning
 ``id``            Task id, decimal integer.
 ``title``         Task title.
 ``category``      Category name, or empty when the task has none.
-``type``          ``planning``, ``work``, ``sprint``, ``recurring``, or
-                  ``habit-reserved``. Habit-reserved tasks are not scheduled,
-                  so they do not appear.
+``type``          ``planning``, ``work``, ``sprint``, ``recurring``,
+                  ``habit-reserved``, or ``wait``. Habit-reserved tasks are
+                  not scheduled, so they do not appear. A stored task whose
+                  ``kind`` is ``wait`` is exported as ``wait``.
 ``start``         First occupied day, ``YYYY-MM-DD``.
 ``end``           Last occupied day, ``YYYY-MM-DD``. For one occurrence of a
                   recurring task, ``start`` equals ``end``.
@@ -51,10 +53,12 @@ Column            Meaning
                   value, ``sprint_days`` when a sprint length supplies the
                   minutes, or the estimate spell). Empty when there is none.
 ``goal``          Goal name, or empty when the task has none.
-``depends_on``    Comma-separated task ids, ascending, no spaces. The parent
-                  id when that parent is in this plan, plus, for a sprint,
-                  the planning tasks that gate it. Empty when there are none.
-                  A parent id that is not in the plan is omitted.
+``depends_on``    Comma-separated task ids, ascending, no spaces. Explicit
+                  ``depends_on`` ids that are in this plan, the parent id
+                  when that parent is in this plan, plus, for a sprint, the
+                  planning tasks that gate it. A ``plan_later`` step also
+                  lists its ``Plan later`` placeholder. Empty when there
+                  are none. An id that is not in the plan is omitted.
 ``cost``          Sum of linked ``purchase.amount`` values (integer minor
                   units, cents when the currency is USD). A task with a goal
                   is linked to purchases with that ``goal_id``. A task with
@@ -64,6 +68,9 @@ Column            Meaning
                   (leading ``-`` if negative). Mixed currencies are
                   ``amount CODE`` pairs, comma-separated, sorted by code.
 ``source_note``   Stored ``source_note``, or empty.
+``wait``          ``true`` when the row is a wait (``kind`` ``wait``),
+                  otherwise ``false``. A wait occupies calendar days and
+                  adds no hours.
 ================  ============================================================
 
 Tabs, newlines, and backslashes inside a value are escaped so a row stays
@@ -80,12 +87,17 @@ line starts with a space. Text values escape ``\\``, ``;``, ``,``, and
 newlines.
 
 Every scheduled task is one all-day ``VEVENT`` (sprints included).
+A wait is an all-day event whose ``SUMMARY`` is ``Waiting`` and whose
+``TRANSP`` is ``TRANSPARENT``, so it does not block free time. Other
+events leave ``TRANSP`` unset (opaque).
 ``DTSTART;VALUE=DATE`` is the planner start. ``DTEND;VALUE=DATE`` is
 exclusive: the day after the planner end. A sprint span can cover a
 blocked day that sits between the first and last occupied day; the event
 is still one block. Recurring tasks collapse to one event.
 ``DTSTART`` is the first scheduled occurrence and ``DTEND`` is the day
-after that. ``RRULE`` is translated from the planner's ``recur`` text
+after that. A recurring task with ``recur_rule`` does not use ``RRULE``.
+``DTSTART`` is its first session and later sessions are one ``RDATE``.
+``RRULE`` is translated from the planner's ``recur`` text
 (see below) with ``UNTIL`` set to the last scheduled occurrence
 (inclusive, a date). ``EXDATE`` lists rule dates in that range that the
 planner omitted (a blocked date). ``RDATE`` lists scheduled dates the
@@ -166,7 +178,16 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from core.planner import PlanResult, PlannerError, _Recur, _parse_recur, plan
+from core.planner import (
+    PLAN_LATER_SOURCE,
+    PLAN_LATER_TITLE,
+    PlanResult,
+    PlannerError,
+    _Recur,
+    _parse_recur,
+    plan,
+    plan_later_placeholder_ids,
+)
 from core.tasks import Store, Task
 
 # Importing the planner inserts the spell directory on sys.path.
@@ -186,6 +207,7 @@ TSV_COLUMNS: tuple[str, ...] = (
     "depends_on",
     "cost",
     "source_note",
+    "wait",
 )
 _TSV_HEADER = "\t".join(TSV_COLUMNS)
 
@@ -212,6 +234,7 @@ class TaskMeta:
     recur: str | None
     depends_on: tuple[int, ...]
     cost: str
+    uses_recur_rule: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +317,7 @@ def schedule_plan(
         row.id: _task_meta(row, by_id, purchases, category_name, goal_name, past_durations)
         for row in tasks
     }
+    meta = _with_plan_later(tasks, meta)
     return ScheduledPlan(plan_id=plan_id, result=result, tasks=meta)
 
 
@@ -324,6 +348,7 @@ def render_tsv(scheduled: ScheduledPlan) -> bytes:
             ",".join(str(task_id) for task_id in meta.depends_on),
             meta.cost,
             meta.source_note,
+            "true" if row.wait else "false",
         )
         lines.append("\t".join(_escape_tsv(value) for value in values))
     return ("\n".join(lines) + "\n").encode("utf-8")
@@ -373,6 +398,14 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "est_source": task.est_source,
         "sprint_days": task.sprint_days,
         "recur": task.recur,
+        "kind": task.kind,
+        "wait_days": task.wait_days,
+        "recur_rule": task.recur_rule,
+        "category_id": task.category_id,
+        "depends_on": list(task.depends_on),
+        "wait_text": task.wait_text,
+        "goal_rank": task.goal_rank,
+        "plan_later": task.plan_later,
     }
 
 
@@ -390,10 +423,11 @@ def _task_meta(
     goal = ""
     if task.goal_id is not None:
         goal = goal_name.get(task.goal_id, "")
+    shown_type = "wait" if task.kind == "wait" or task.type == "wait" else task.type
     return TaskMeta(
         id=task.id,
         title=task.title,
-        type=task.type,
+        type=shown_type,
         category=category,
         goal=goal,
         est_source=_est_source(task, past_durations),
@@ -401,12 +435,55 @@ def _task_meta(
         recur=task.recur,
         depends_on=_depends_on(task, by_id),
         cost=_cost(task, purchases),
+        uses_recur_rule=bool(task.recur_rule),
     )
+
+
+def _with_plan_later(
+    tasks: Sequence[Task],
+    meta: dict[int, TaskMeta],
+) -> dict[int, TaskMeta]:
+    """Add Plan later rows and point each flagged step at its placeholder."""
+
+    links = plan_later_placeholder_ids(tasks)
+    if not links:
+        return meta
+    merged = dict(meta)
+    for step_id, placeholder_id in links.items():
+        step = merged[step_id]
+        merged[step_id] = TaskMeta(
+            id=step.id,
+            title=step.title,
+            type=step.type,
+            category=step.category,
+            goal=step.goal,
+            est_source=step.est_source,
+            source_note=step.source_note,
+            recur=step.recur,
+            depends_on=tuple(sorted(set(step.depends_on) | {placeholder_id})),
+            cost=step.cost,
+            uses_recur_rule=step.uses_recur_rule,
+        )
+        merged[placeholder_id] = TaskMeta(
+            id=placeholder_id,
+            title=PLAN_LATER_TITLE,
+            type="planning",
+            category=step.category,
+            goal=step.goal,
+            est_source=PLAN_LATER_SOURCE,
+            source_note="",
+            recur=None,
+            depends_on=(),
+            cost="",
+        )
+    return merged
 
 
 def _est_source(task: Task, past_durations: str | None) -> str:
     """Match the source string the planner would keep or fill in."""
 
+    if task.kind == "wait" or task.type == "wait":
+        return task.est_source or ""
     if task.type == "sprint" and task.sprint_days is not None and task.est_minutes is None:
         return task.est_source or "sprint_days"
     if task.est_minutes is None:
@@ -417,6 +494,9 @@ def _est_source(task: Task, past_durations: str | None) -> str:
 
 def _depends_on(task: Task, by_id: Mapping[int, Task]) -> tuple[int, ...]:
     found: set[int] = set()
+    for dep in task.depends_on:
+        if dep in by_id:
+            found.add(dep)
     if task.parent_id is not None and task.parent_id in by_id:
         found.add(task.parent_id)
     if task.type == "sprint":
@@ -507,6 +587,7 @@ class _Event:
     hours: float
     notes: str
     occurrences: tuple[date, ...]
+    wait: bool = False
 
 
 def _events(scheduled: ScheduledPlan) -> list[_Event]:
@@ -518,6 +599,7 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
         meta = scheduled.tasks[task_id]
         occurrences = tuple(date.fromisoformat(row.start) for row in rows)
         notes = next((row.notes for row in rows if row.notes), "")
+        waiting = any(row.wait for row in rows)
         if meta.type == "recurring":
             events.append(
                 _Event(
@@ -527,6 +609,7 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                     hours=rows[0].hours,
                     notes=notes,
                     occurrences=occurrences,
+                    wait=waiting,
                 )
             )
         else:
@@ -534,10 +617,11 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                 _Event(
                     task_id=task_id,
                     start=date.fromisoformat(rows[0].start),
-                    end=date.fromisoformat(rows[0].end),
-                    hours=rows[0].hours,
+                    end=date.fromisoformat(rows[-1].end),
+                    hours=sum(row.hours for row in rows),
                     notes=notes,
                     occurrences=(),
+                    wait=waiting,
                 )
             )
     events.sort(key=lambda item: (item.start, item.task_id))
@@ -546,16 +630,24 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
 
 def _event_lines(scheduled: ScheduledPlan, event: _Event, stamp: str) -> list[str]:
     meta = scheduled.tasks[event.task_id]
+    summary = "Waiting" if event.wait else meta.title
     lines = [
         "BEGIN:VEVENT",
         f"UID:{_uid(scheduled.plan_id, event.task_id)}",
         f"DTSTAMP:{stamp}",
         f"DTSTART;VALUE=DATE:{_ics_date(event.start)}",
         f"DTEND;VALUE=DATE:{_ics_date(event.end + timedelta(days=1))}",
-        f"SUMMARY:{_escape_text(meta.title)}",
-        f"DESCRIPTION:{_escape_text(_description(meta, event))}",
+        f"SUMMARY:{_escape_text(summary)}",
     ]
-    if meta.type == "recurring":
+    if event.wait:
+        lines.append("TRANSP:TRANSPARENT")
+    lines.append(f"DESCRIPTION:{_escape_text(_description(meta, event))}")
+    if meta.uses_recur_rule and event.occurrences:
+        extra = event.occurrences[1:]
+        if extra:
+            dates = ",".join(_ics_date(day) for day in extra)
+            lines.append(f"RDATE;VALUE=DATE:{dates}")
+    elif meta.type == "recurring":
         body = recur_to_rrule(meta.recur)
         if body is not None and event.occurrences:
             until = event.occurrences[-1]

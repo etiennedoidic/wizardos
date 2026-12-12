@@ -63,7 +63,7 @@ or `<id>.ics`. The handler reads `request.config.store`.
 `.tsv` is one row per scheduled planner row. The header is fixed:
 
 ```
-id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	source_note
+id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	source_note	wait
 ```
 
 | Column | Meaning |
@@ -71,15 +71,16 @@ id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	sour
 | `id` | Task id. |
 | `title` | Task title. |
 | `category` | Category name, or empty. |
-| `type` | Task type. |
+| `type` | Task type. A wait step is `wait`. |
 | `start`, `end` | Occupied days, `YYYY-MM-DD`. One recurring occurrence has `start` = `end`. |
 | `h_per_week` | Allocated hours divided by the ISO weeks the row touches. Numeric. |
 | `est_source` | Where the estimate came from, or empty. |
 | `goal` | Goal name, or empty. |
-| `depends_on` | Comma-separated task ids, ascending, no spaces. Parent, plus a sprint's gating planning tasks. Empty if none. |
+| `depends_on` | Comma-separated task ids, ascending, no spaces. Explicit depends_on ids, the parent, a sprint's gating planning tasks, and a plan_later step's Plan later placeholder. Empty if none. |
 | `cost` | Linked purchase total in minor units, or empty. Goal purchases when the task has a goal; otherwise category purchases with no goal. One currency is an integer. Mixed currencies are `amount CODE` pairs sorted by code. |
 | `source_note` | Stored note, or empty. |
+| `wait` | `true` or `false`. A wait occupies calendar days and adds no hours. |
 
 Tabs, newlines, and backslashes in a value are escaped (`\\`, `\n`, `\t`).
 
-`.ics` is RFC 5545 text: all-day events, exclusive `DTEND`, recurring tasks as one event with an `RRULE` taken from the planner's `recur` text. `DTSTAMP` can be fixed with the `dtstamp` query parameter (`YYYYMMDDTHHMMSSZ`). The column contract and the RRULE table live in `core/plan_export.py`.
+`.ics` is RFC 5545 text: all-day events, exclusive `DTEND`, recurring tasks as one event with an `RRULE` taken from the planner's `recur` text. A `recur_rule` season is the same kind of event with `RDATE` sessions instead of an `RRULE` (`docs/recur_rule.md`). A wait is a `Waiting` all-day event with `TRANSP:TRANSPARENT`. `DTSTAMP` can be fixed with the `dtstamp` query parameter (`YYYYMMDDTHHMMSSZ`). The column contract and the RRULE table live in `core/plan_export.py`.

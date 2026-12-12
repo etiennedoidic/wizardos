@@ -41,6 +41,12 @@ CREATE INDEX IF NOT EXISTS idx_goal_category ON goal (category_id);
 -- sprint_days, when set, is an integer from 1 to 33 inclusive.
 -- parent_id is a subtask link. source_note and source_anchor record
 -- where an imported task came from.
+-- kind is 'wait' for a wait step (no work). wait_days is its calendar length.
+-- recur_rule is a seasonal recurrence object as JSON text. See docs/recur_rule.md.
+-- depends_on is a JSON array of task ids (other categories allowed). Null if none.
+-- wait_text is a condition with no date ("when truck sells"). goal_rank is
+-- the task's order inside its category. Rank 1 is first.
+-- plan_later 1 asks the planner for a Plan later placeholder before this step.
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY,
     goal_id INTEGER REFERENCES goal (id) ON DELETE RESTRICT,
@@ -59,6 +65,13 @@ CREATE TABLE IF NOT EXISTS task (
     est_source TEXT,
     sprint_days INTEGER CHECK (sprint_days IS NULL OR sprint_days BETWEEN 1 AND 33),
     recur TEXT,
+    kind TEXT CHECK (kind IS NULL OR kind = 'wait'),
+    wait_days INTEGER CHECK (wait_days IS NULL OR wait_days >= 1),
+    recur_rule TEXT,
+    depends_on TEXT CHECK (depends_on IS NULL OR json_type(depends_on) = 'array'),
+    wait_text TEXT CHECK (wait_text IS NULL OR length(trim(wait_text)) > 0),
+    goal_rank INTEGER CHECK (goal_rank IS NULL OR goal_rank >= 1),
+    plan_later INTEGER NOT NULL DEFAULT 0 CHECK (plan_later IN (0, 1)),
     start TEXT CHECK (start IS NULL OR datetime(start) IS NOT NULL),
     "end" TEXT CHECK ("end" IS NULL OR datetime("end") IS NOT NULL),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),

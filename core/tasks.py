@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,13 @@ _TASK_FIELDS = frozenset(
         "est_source",
         "sprint_days",
         "recur",
+        "kind",
+        "wait_days",
+        "recur_rule",
+        "depends_on",
+        "wait_text",
+        "goal_rank",
+        "plan_later",
         "start",
         "end",
     }
@@ -61,6 +69,12 @@ _TASK_NULLABLE = frozenset(
         "est_source",
         "sprint_days",
         "recur",
+        "kind",
+        "wait_days",
+        "recur_rule",
+        "depends_on",
+        "wait_text",
+        "goal_rank",
         "start",
         "end",
     }
@@ -112,6 +126,13 @@ class Task:
     est_source: str | None
     sprint_days: int | None
     recur: str | None
+    kind: str | None
+    wait_days: int | None
+    recur_rule: str | None
+    depends_on: tuple[int, ...]
+    wait_text: str | None
+    goal_rank: int | None
+    plan_later: bool
     start: str | None
     end: str | None
     created_at: str
@@ -182,7 +203,35 @@ class Store:
     def init_schema(self) -> None:
         """Create tables and indexes from schema.sql if they are missing."""
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self._ensure_task_columns()
         self.conn.execute("PRAGMA foreign_keys = ON")
+
+    def _ensure_task_columns(self) -> None:
+        """Add task columns introduced after the first schema.
+
+        ``CREATE TABLE IF NOT EXISTS`` does not alter a table that already
+        exists. New databases get the columns from schema.sql; an older
+        file gets them here. Adding a column that is already present is a
+        no-op.
+        """
+
+        have = {row[1] for row in self.conn.execute("PRAGMA table_info(task)")}
+        if "kind" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN kind TEXT")
+        if "wait_days" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN wait_days INTEGER")
+        if "recur_rule" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN recur_rule TEXT")
+        if "depends_on" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN depends_on TEXT")
+        if "wait_text" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN wait_text TEXT")
+        if "goal_rank" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN goal_rank INTEGER")
+        if "plan_later" not in have:
+            self.conn.execute(
+                "ALTER TABLE task ADD COLUMN plan_later INTEGER NOT NULL DEFAULT 0"
+            )
 
     def close(self) -> None:
         self.conn.close()
@@ -302,6 +351,13 @@ class Store:
         est_source: str | None = None,
         sprint_days: int | None = None,
         recur: str | None = None,
+        kind: str | None = None,
+        wait_days: int | None = None,
+        recur_rule: str | dict[str, Any] | None = None,
+        depends_on: Any = None,
+        wait_text: str | None = None,
+        goal_rank: int | None = None,
+        plan_later: bool = False,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -332,6 +388,13 @@ class Store:
                     "est_source": est_source,
                     "sprint_days": sprint_days,
                     "recur": recur,
+                    "kind": _wait_kind(kind),
+                    "wait_days": wait_days,
+                    "recur_rule": _recur_rule_text(recur_rule),
+                    "depends_on": _dump_depends(depends_on),
+                    "wait_text": _clean_wait_text(wait_text),
+                    "goal_rank": _clean_goal_rank(goal_rank),
+                    "plan_later": _clean_plan_later(plan_later),
                     "start": start,
                     "end": end,
                 },
@@ -369,6 +432,18 @@ class Store:
 
     def update_task(self, task_id: int, **fields: Any) -> Task:
         data = _changes("task", fields, _TASK_FIELDS, _TASK_NULLABLE)
+        if "kind" in data:
+            data["kind"] = _wait_kind(data["kind"])
+        if "recur_rule" in data:
+            data["recur_rule"] = _recur_rule_text(data["recur_rule"])
+        if "depends_on" in data:
+            data["depends_on"] = _dump_depends(data["depends_on"])
+        if "wait_text" in data:
+            data["wait_text"] = _clean_wait_text(data["wait_text"])
+        if "goal_rank" in data:
+            data["goal_rank"] = _clean_goal_rank(data["goal_rank"])
+        if "plan_later" in data:
+            data["plan_later"] = _clean_plan_later(data["plan_later"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -716,6 +791,64 @@ class Store:
             current = row["parent_id"]
 
 
+def _recur_rule_text(value: str | dict[str, Any] | None) -> str | None:
+    """Store a recur_rule as canonical JSON. None stays null."""
+
+    if value is None:
+        return None
+    from core.recur_rule import RecurRuleError, parse_recur_rule
+
+    try:
+        rule = parse_recur_rule(value)
+    except RecurRuleError as exc:
+        raise ValueError(str(exc)) from exc
+    payload = {
+        "season_days": rule.season_days,
+        "break_days": rule.break_days,
+        "per_week": list(rule.per_week),
+    }
+    if rule.windows:
+        payload["windows"] = [_window_dict(window) for window in rule.windows]
+    if rule.months:
+        payload["months"] = {
+            str(month): _month_dict(item) for month, item in sorted(rule.months.items())
+        }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _window_dict(window: Any) -> dict[str, Any]:
+    names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    payload: dict[str, Any] = {}
+    if window.weekdays is not None:
+        payload["weekdays"] = [names[day] for day in sorted(window.weekdays)]
+    if window.start is not None:
+        payload["start"] = window.start
+    if window.end is not None:
+        payload["end"] = window.end
+    return payload
+
+
+def _month_dict(month: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if month.off:
+        payload["off"] = True
+    if month.per_week is not None:
+        payload["per_week"] = list(month.per_week)
+    if month.windows is not None:
+        payload["windows"] = [_window_dict(window) for window in month.windows]
+    return payload
+
+
+def _wait_kind(kind: str | None) -> str | None:
+    """Store ``wait`` or null. Any other kind is rejected before SQLite."""
+
+    if kind is None:
+        return None
+    if isinstance(kind, str) and kind.strip().casefold() == "wait":
+        return "wait"
+    raise ValueError("kind must be 'wait' or null")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -728,7 +861,75 @@ def _quote(name: str) -> str:
 
 def _from_row(cls: type[T], row: sqlite3.Row) -> T:
     data = {name: row[name] for name in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+    if cls is Task:
+        data["depends_on"] = _load_depends(data.get("depends_on"))
+        data["plan_later"] = bool(data.get("plan_later"))
     return cls(**data)
+
+
+def _dump_depends(value: Any) -> str | None:
+    """Store depends_on as a sorted JSON array, or null when empty."""
+
+    ids = _depends_ids(value)
+    if not ids:
+        return None
+    return json.dumps(ids, separators=(",", ":"))
+
+
+def _load_depends(value: Any) -> tuple[int, ...]:
+    return tuple(_depends_ids(value))
+
+
+def _depends_ids(value: Any) -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError("depends_on must be a list of task ids") from exc
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError("depends_on must be a list of task ids")
+    found: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError("depends_on must be a list of task ids")
+        if item not in found:
+            found.append(item)
+    found.sort()
+    return found
+
+
+def _clean_wait_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("wait_text must be a string or null")
+    text = value.strip()
+    return text or None
+
+
+def _clean_plan_later(value: Any) -> int:
+    if value is None or value is False:
+        return 0
+    if value is True:
+        return 1
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    raise ValueError("plan_later must be true or false")
+
+
+def _clean_goal_rank(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("goal_rank must be a positive integer or null")
+    return value
 
 
 def _changes(
