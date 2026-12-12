@@ -255,8 +255,10 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
         for url in urls:
             self.assertFalse(url.startswith("/"), url)
             self.assertFalse(url.startswith("http:") or url.startswith("https:"), url)
-        self.assertIn('var DEFAULT_JSON = "fixtures/plan.json"', js)
-        self.assertIn('var DEFAULT_TSV = "fixtures/plan.tsv"', js)
+        loader = (UI / "load.js").read_text(encoding="utf-8")
+        self.assertIn('var FIXTURE_JSON = "fixtures/plan.json"', loader)
+        self.assertIn('var FIXTURE_TSV = "fixtures/plan.tsv"', loader)
+        self.assertNotIn("fetch(", js)
         self.assertIn('"/api/plan/" + enc + ".json"', js)
         self.assertIn('"/api/plan/" + enc + ".tsv"', js)
         self.assertIsNone(re.search(r"""url\(\s*['"]?(?:https?:)?//""", css))

@@ -11,7 +11,8 @@ the day before the next anniversary is 31 December.
 
 ``apps/horlogium/ui/year.js`` copies :func:`format_day`,
 :func:`format_span`, and :func:`format_month_label`. Keep the two in
-step.
+step. ``apps/horlogium/ui/load.js`` function ``decide`` copies
+:func:`document_decision`.
 
 * :func:`format_day` — ``Dec 11 2026``
 * :func:`format_span` — ``Dec 11 2026 → Dec 10 2027``
@@ -145,6 +146,55 @@ def month_labels(start: date, last: date | None = None) -> list[str]:
             year += 1
         if len(labels) > 24:
             raise ValueError("span is longer than two years")
+
+
+_HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_TSV_TYPES = frozenset({"text/tab-separated-values", "text/plain", "text/tsv"})
+
+
+def document_decision(status: int | None, content_type: str | None, kind: str) -> str:
+    """Decide whether a response body may be parsed.
+
+    Returns ``ok``, ``fallback``, or ``error``. ``apps/horlogium/ui/load.js``
+    function ``decide`` copies this rule. Keep the two in step. ``status
+    is None`` means the request never completed. A 404, a network
+    failure, or a body that is not JSON or TSV (an HTML error page, for
+    example) is ``fallback``: the page uses ``fixtures/plan.json`` and
+    ``fixtures/plan.tsv``. A non-404 failure that still has the expected
+    content type is ``error``; the page shows that message and does not
+    treat the body as the plan.
+
+    ``kind`` is ``json`` or ``tsv``. JSON accepts ``application/json`` and
+    any type ending in ``+json``. TSV accepts
+    ``text/tab-separated-values``, ``text/plain``, and ``text/tsv``.
+    """
+
+    if kind not in {"json", "tsv"}:
+        raise ValueError("kind must be json or tsv")
+    if isinstance(status, bool) or not isinstance(status, int):
+        return "fallback"
+    if status == 404:
+        return "fallback"
+    media = _media_type(content_type)
+    if media in _HTML_TYPES or not _expected_media(media, kind):
+        return "fallback"
+    if status < 200 or status >= 300:
+        return "error"
+    return "ok"
+
+
+def _media_type(content_type: str | None) -> str:
+    if not content_type:
+        return ""
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+def _expected_media(media: str, kind: str) -> bool:
+    if not media:
+        return False
+    if kind == "json":
+        return media == "application/json" or media.endswith("+json")
+    return media in _TSV_TYPES
 
 
 def _as_date(value: object, label: str) -> date:

@@ -136,6 +136,16 @@ Today and Year link to each other. The year sheet still asks
 there, it loads the copy Horlogium keeps for Today:
 `GET /api/horlogium/plan/<id>.json` and the sibling `.tsv`.
 
+`load.js` is the only fetch. It checks the status and the content
+type before parsing (`application/json` or a TSV type). A 404, a network
+failure, or an HTML page falls back to `fixtures/plan.json` and
+`fixtures/plan.tsv`. The page then shows Sample data. On Today that
+line also says checks on this page are not saved: the buttons stay on
+the page and do not POST `/api/oplog`. When `/api/today` returns JSON,
+checks go through the oplog and the list is reloaded from the server.
+`decide` in `load.js` copies `document_decision` in
+`wizardos.core.horlogium`.
+
 ```
 python -m wizardos.core.horlogium
 ```

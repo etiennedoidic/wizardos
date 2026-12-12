@@ -2,8 +2,10 @@
    ?plan=<id> loads /api/plan/<id>.json and /api/plan/<id>.tsv.
    If that plan is not published there, the same id is loaded from
    Horlogium's own store at /api/horlogium/plan/<id>.json and .tsv.
-   Otherwise window.HORLOGIUM_PLAN / #horlogium-plan, then the fixture pair
-   fixtures/plan.json and fixtures/plan.tsv. See README.md.
+   A 404, a network failure, or a non-JSON/TSV body falls back through
+   HorlogiumLoad to fixtures/plan.json and fixtures/plan.tsv and shows
+   Sample data. Otherwise window.HORLOGIUM_PLAN / #horlogium-plan, then
+   that same fixture pair. See README.md.
 
    The sheet is 365 days from the plan start (last day = start + 364).
    Header and month labels match wizardos/core/horlogium.py:
@@ -13,8 +15,6 @@
   "use strict";
 
   var COLS = 21;
-  var DEFAULT_JSON = "fixtures/plan.json";
-  var DEFAULT_TSV = "fixtures/plan.tsv";
   var TSV_COLUMNS = [
     "id", "title", "category", "type", "start", "end",
     "h_per_week", "est_source", "goal", "depends_on", "cost", "source_note"
@@ -859,7 +859,14 @@
     detailEl.classList.remove("is-pinned");
   }
 
+  function showSample(on) {
+    var el = document.getElementById("sample");
+    if (!el) return;
+    el.hidden = !on;
+  }
+
   function fail(message) {
+    showSample(false);
     statusEl.textContent = message;
     statusEl.classList.add("is-error");
     yearEl.replaceChildren();
@@ -892,10 +899,7 @@
   }
 
   function apiUrl(path) {
-    var host = "";
-    var cfg = window.HORLOGIUM_CONFIG;
-    if (cfg && typeof cfg.host === "string") host = cfg.host.replace(/\/$/, "");
-    return host + path;
+    return HorlogiumLoad.api(path);
   }
 
   function planEndpoints(id) {
@@ -931,25 +935,31 @@
     return true;
   }
 
-  function fetchText(url) {
-    return fetch(url, { cache: "no-store" }).then(function (res) {
-      if (res.status === 404) return null;
-      if (!res.ok) throw new Error("Could not load the plan (" + res.status + ").");
-      return res.text();
+  function fetchText(url, kind) {
+    if (!url) return Promise.resolve(null);
+    return HorlogiumLoad.read(url, kind).then(function (result) {
+      if (result.state === "error") throw new Error(result.message || "Could not load the plan.");
+      if (result.state !== "ok") return null;
+      return result.text;
     });
   }
 
-  function loadPair(jsonUrl, tsvUrl, planId) {
+  function loadPair(jsonUrl, tsvUrl, planId, sample) {
     return Promise.all([
-      jsonUrl ? fetchText(jsonUrl) : Promise.resolve(null),
-      tsvUrl ? fetchText(tsvUrl) : Promise.resolve(null)
+      fetchText(jsonUrl, "json"),
+      fetchText(tsvUrl, "tsv")
     ]).then(function (parts) {
       if (parts[0] == null && parts[1] == null) throw new Error("Could not load the plan.");
       var json = parts[0] == null ? null : JSON.parse(parts[0]);
       var merged = normalizeInput(json, parts[1]);
       if (!merged.title && planId) merged.title = planId;
       render(compile(merged));
+      showSample(!!sample);
     });
+  }
+
+  function loadFixturePair() {
+    return loadPair(HorlogiumLoad.FIXTURE_JSON, HorlogiumLoad.FIXTURE_TSV, "", true);
   }
 
   function load() {
@@ -963,13 +973,17 @@
     if (spec && isPlanId(spec)) {
       var ends = planEndpoints(spec);
       var enc = encodeURIComponent(spec);
-      job = loadPair(ends.jsonUrl, ends.tsvUrl, spec).catch(function (err) {
+      job = loadPair(ends.jsonUrl, ends.tsvUrl, spec, false).catch(function (err) {
         if (!err || err.message !== "Could not load the plan.") throw err;
         return loadPair(
           apiUrl("/api/horlogium/plan/" + enc + ".json"),
           apiUrl("/api/horlogium/plan/" + enc + ".tsv"),
-          spec
+          spec,
+          false
         );
+      }).catch(function (err) {
+        if (!err || err.message !== "Could not load the plan.") throw err;
+        return loadFixturePair();
       });
     } else if (spec) {
       var jsonUrl = "";
@@ -984,7 +998,10 @@
       } else {
         jsonUrl = spec;
       }
-      job = loadPair(jsonUrl, tsvUrl, "");
+      job = loadPair(jsonUrl, tsvUrl, "", false).catch(function (err) {
+        if (!err || err.message !== "Could not load the plan.") throw err;
+        return loadFixturePair();
+      });
     } else {
       var inline = null;
       var inlineTsv = null;
@@ -997,9 +1014,10 @@
       }
       if (inline || inlineTsv) {
         setPlan(inline, inlineTsv);
+        showSample(false);
         return;
       }
-      job = loadPair(DEFAULT_JSON, DEFAULT_TSV, "");
+      job = loadFixturePair();
     }
     job.catch(function (err) {
       var message = err && err.message ? err.message : "Could not load the plan.";

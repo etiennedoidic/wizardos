@@ -106,6 +106,20 @@ h1 {
   color: var(--muted);
 }
 
+.sample {
+  margin: 0.35rem 0 0;
+  padding: 0.12rem 0.45rem;
+  border: 2px solid var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  display: inline-block;
+}
+
+.sample[hidden] {
+  display: none;
+}
+
 .tools {
   display: flex;
   gap: 0.4rem;
@@ -630,6 +644,13 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   .aside,
   .noscript {
     display: none !important;
+  }
+
+  .sample:not([hidden]) {
+    display: inline-block;
+    border-color: #000;
+    color: #000;
+    font-size: 8pt;
   }
 
   .kicker { font-size: 7pt; }

@@ -75,6 +75,20 @@ h1 {
   font-size: 1.05rem;
 }
 
+.sample {
+  margin: 0.55rem 0 0;
+  padding: 0.2rem 0.55rem;
+  border: 2px solid var(--ink);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  display: inline-block;
+}
+
+.sample[hidden] {
+  display: none;
+}
+
 .status {
   margin: 0.45rem 0 0;
   min-height: 1.2em;
@@ -206,6 +220,14 @@ h1 {
   width: min(36rem, calc(100% - 1.25rem));
   margin: 0 auto 1rem;
   font-family: "Liberation Serif", "Times New Roman", serif;
+}
+
+@media print {
+  .sample:not([hidden]) {
+    display: inline-block;
+    border-color: #000;
+    color: #000;
+  }
 }
 
 @media (prefers-contrast: more), (monochrome) {

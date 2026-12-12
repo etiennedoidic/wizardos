@@ -1,5 +1,8 @@
 /* Horlogium today. Renders GET /api/today and writes checks with POST /api/oplog.
-   Done state is whatever the server returns. The host is HORLOGIUM_CONFIG.host. */
+   Both go through HorlogiumLoad, which checks status and content type before
+   parsing. When the API is missing or not JSON, the list is the fixture plan
+   and checks stay on this page. Done state from the API is whatever the
+   server returns. The host is HORLOGIUM_CONFIG.host in load.js. */
 (function () {
   "use strict";
 
@@ -12,15 +15,20 @@
   var prevButton = document.getElementById("prev-day");
   var nextButton = document.getElementById("next-day");
 
+  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
   var view = null;
   var busy = false;
   var modeLocked = false;
+  var samplePlan = null;
+  var localDone = {};
 
-  function api(path) {
-    var host = "";
-    var cfg = window.HORLOGIUM_CONFIG;
-    if (cfg && typeof cfg.host === "string") host = cfg.host.replace(/\/$/, "");
-    return host + path;
+  function showSample(on) {
+    var el = document.getElementById("sample");
+    if (!el) return;
+    el.hidden = !on;
+    if (on) el.textContent = HorlogiumLoad.SAMPLE_LABEL + ". Checks on this page are not saved.";
   }
 
   function fail(message) {
@@ -32,24 +40,195 @@
     return new URLSearchParams(location.search).toString();
   }
 
+  function parseIso(value) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+    if (!match) return null;
+    var year = Number(match[1]);
+    var month = Number(match[2]);
+    var day = Number(match[3]);
+    var date = new Date(year, month - 1, day);
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+    return date;
+  }
+
+  function iso(date) {
+    var month = date.getMonth() + 1;
+    var day = date.getDate();
+    return date.getFullYear() + "-" + (month < 10 ? "0" : "") + month + "-" + (day < 10 ? "0" : "") + day;
+  }
+
+  function addDays(date, count) {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + count);
+  }
+
+  function selectedDay() {
+    var params = new URLSearchParams(location.search);
+    return parseIso(params.get("date")) || new Date();
+  }
+
+  function planIdFromQuery() {
+    var plan = new URLSearchParams(location.search).get("plan");
+    return plan || "kit-2026";
+  }
+
+  function unescapeTsv(value) {
+    var out = "";
+    for (var i = 0; i < value.length; i += 1) {
+      if (value.charAt(i) === "\\" && i + 1 < value.length) {
+        var next = value.charAt(i + 1);
+        if (next === "\\") { out += "\\"; i += 1; continue; }
+        if (next === "n") { out += "\n"; i += 1; continue; }
+        if (next === "t") { out += "\t"; i += 1; continue; }
+      }
+      out += value.charAt(i);
+    }
+    return out;
+  }
+
+  function parseTsv(text) {
+    var lines = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) return [];
+    var header = lines[0].split("\t");
+    var rows = [];
+    for (var i = 1; i < lines.length; i += 1) {
+      if (!lines[i]) continue;
+      var cells = lines[i].split("\t");
+      if (cells.length !== header.length) continue;
+      var row = {};
+      header.forEach(function (name, index) { row[name] = unescapeTsv(cells[index]); });
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function hoursLabel(value) {
+    if (value === null || value === undefined || value === "" || typeof value === "boolean") return "";
+    var number = Number(value);
+    if (!isFinite(number)) return "";
+    var text = number.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    if (text === "" || text === "-0") text = "0";
+    return text + " h";
+  }
+
+  function isWaiting(row) {
+    if (row.wait === true) return true;
+    if (typeof row.wait === "string" && /^(true|1|yes)$/i.test(row.wait.trim())) return true;
+    if (String(row.kind || "").trim().toLowerCase() === "wait") return true;
+    return String(row.type || "").trim().toLowerCase() === "wait";
+  }
+
+  function planRows(jsonText, tsvText) {
+    var jsonRows = [];
+    if (jsonText) {
+      var data = JSON.parse(jsonText);
+      jsonRows = Array.isArray(data) ? data : ((data && data.rows) || []);
+    }
+    if (!tsvText) return jsonRows.filter(function (row) { return row && typeof row === "object"; });
+    var extra = {};
+    jsonRows.forEach(function (row) {
+      if (!row || typeof row !== "object") return;
+      var id = row.task_id != null && row.task_id !== "" ? String(row.task_id) : (row.id != null ? String(row.id) : "");
+      extra[id + "@" + (row.start || "")] = row;
+    });
+    return parseTsv(tsvText).map(function (row) {
+      var hit = extra[String(row.id) + "@" + (row.start || "")];
+      var merged = {
+        task_id: row.id,
+        title: row.title,
+        category: row.category,
+        type: row.type,
+        start: row.start,
+        end: row.end,
+        h_per_week: row.h_per_week
+      };
+      if (hit) {
+        if (hit.hours != null) merged.hours = hit.hours;
+        if (hit.notes) merged.notes = hit.notes;
+        if (Object.prototype.hasOwnProperty.call(hit, "wait")) merged.wait = hit.wait;
+        if (hit.kind) merged.kind = hit.kind;
+      }
+      return merged;
+    });
+  }
+
+  function sampleBody(day) {
+    var isoDay = iso(day);
+    var rows = [];
+    planRows(samplePlan.jsonText, samplePlan.tsvText).forEach(function (row) {
+      if (String(row.type || "").trim().toLowerCase() === "habit-reserved") return;
+      var start = row.start || "";
+      var end = row.end || start;
+      if (!start || !end || end < start || isoDay < start || isoDay > end) return;
+      var waiting = isWaiting(row);
+      var title = String(row.title || "").trim() || "Untitled";
+      var hours = row.hours != null && row.hours !== "" ? row.hours : (row.h_per_week === "" || row.h_per_week == null ? null : Number(row.h_per_week));
+      var taskText = row.task_id == null || row.task_id === "" ? "" : String(row.task_id);
+      var rowId = (taskText || "row") + "@" + start;
+      var doneKey = rowId + "@" + isoDay;
+      rows.push({
+        row_id: rowId,
+        task_id: /^\d+$/.test(taskText) ? Number(taskText) : (taskText || null),
+        title: title,
+        display: waiting ? "Waiting" : title,
+        hours: hours,
+        hours_label: hoursLabel(hours),
+        type: String(row.type || ""),
+        category: String(row.category || ""),
+        waiting: waiting,
+        recurring: String(row.type || "").trim().toLowerCase() === "recurring",
+        done: Object.prototype.hasOwnProperty.call(localDone, doneKey) ? localDone[doneKey] : false,
+        start: start,
+        end: end
+      });
+    });
+    return {
+      plan: samplePlan.planId,
+      date: isoDay,
+      when: WEEKDAYS[day.getDay()] + " " + MONTHS[day.getMonth()] + " " + day.getDate() + " " + day.getFullYear(),
+      previous: iso(addDays(day, -1)),
+      next: iso(addDays(day, 1)),
+      promise: "Do today's list and the year stays on track.",
+      empty: "Nothing on this day.",
+      sample: true,
+      rows: rows
+    };
+  }
+
+  function showSampleDay(day) {
+    view = sampleBody(day);
+    showSample(true);
+    render(view);
+  }
+
+  function loadSample() {
+    var planId = planIdFromQuery();
+    return HorlogiumLoad.loadFixture().then(function (plan) {
+      samplePlan = { jsonText: plan.jsonText, tsvText: plan.tsvText, planId: planId };
+      showSampleDay(selectedDay());
+    });
+  }
+
   function load() {
     var q = queryString();
-    var url = api("/api/today" + (q ? "?" + q : ""));
+    var url = HorlogiumLoad.api("/api/today" + (q ? "?" + q : ""));
     statusEl.classList.remove("is-error");
-    return fetch(url, { cache: "no-store" }).then(function (res) {
-      return res.json().then(function (body) {
-        if (!res.ok) {
-          var message = body && body.message ? body.message : "The list could not be loaded.";
-          throw new Error(message);
-        }
-        return body;
-      });
-    }).then(function (body) {
+    return HorlogiumLoad.read(url, "json").then(function (result) {
+      if (result.state === "fallback") return loadSample();
+      if (result.state === "error") throw new Error(result.message || "The list could not be loaded.");
+      var body = JSON.parse(result.text);
+      if (!body || typeof body !== "object" || !Array.isArray(body.rows)) {
+        throw new Error("The list could not be loaded.");
+      }
+      body.sample = false;
+      samplePlan = null;
       view = body;
+      showSample(false);
       render(body);
     }).catch(function (err) {
       view = null;
       listEl.replaceChildren();
+      showSample(false);
       fail(err && err.message ? err.message : "The list could not be loaded.");
     });
   }
@@ -138,6 +317,11 @@
 
   function toggle(row) {
     if (busy || !view) return;
+    if (view.sample) {
+      localDone[row.row_id + "@" + view.date] = !row.done;
+      showSampleDay(parseIso(view.date));
+      return;
+    }
     busy = true;
     statusEl.classList.remove("is-error");
     statusEl.textContent = "Saving…";
@@ -148,19 +332,15 @@
       date: view.date,
       done: !row.done
     };
-    fetch(api("/api/oplog"), {
+    HorlogiumLoad.read(HorlogiumLoad.api("/api/oplog"), "json", {
       method: "POST",
-      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    }).then(function (res) {
-      return res.json().then(function (body) {
-        if (!res.ok) {
-          var message = body && body.message ? body.message : "The check could not be saved.";
-          throw new Error(message);
-        }
-      });
-    }).then(function () {
+    }).then(function (result) {
+      if (!result || result.state !== "ok") {
+        throw new Error((result && result.message) || "The check could not be saved.");
+      }
+      JSON.parse(result.text);
       return load();
     }).catch(function (err) {
       fail(err && err.message ? err.message : "The check could not be saved.");
