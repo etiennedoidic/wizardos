@@ -1,5 +1,5 @@
 /* Shared loader for the year sheet and the today list.
-   decide() copies wizardos.core.horlogium.document_decision. Keep them
+   decide() copies core.horlogium.document_decision. Keep them
    in step. A 404, a network failure, or a body that is not JSON or TSV
    (an HTML error page, for example) is "fallback": the pages use
    fixtures/plan.json and fixtures/plan.tsv, the same files year.html

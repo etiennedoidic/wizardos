@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wizardos.core.horlogium import (  # noqa: E402
+from core.horlogium import (  # noqa: E402
     format_month_label,
     format_span,
     month_labels,

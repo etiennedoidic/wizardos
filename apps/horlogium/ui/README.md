@@ -107,7 +107,7 @@ plan start, so the first month on the sheet is the plan’s start month.
 Leading days of that week are blank when they fall before the start.
 
 Those label rules are `format_day`, `format_span`, `format_month_label`,
-and `plan_last_day` in `wizardos/core/horlogium.py`. `year.js` copies
+and `plan_last_day` in `core/horlogium.py`. `year.js` copies
 them. The Python tests check a span that crosses the year end.
 
 `?mode=eink` is black and white. `?mode=paper` forces colour. With no
@@ -144,10 +144,10 @@ line also says checks on this page are not saved: the buttons stay on
 the page and do not POST `/api/oplog`. When `/api/today` returns JSON,
 checks go through the oplog and the list is reloaded from the server.
 `decide` in `load.js` copies `document_decision` in
-`wizardos.core.horlogium`.
+`core.horlogium`.
 
 ```
-python -m wizardos.core.horlogium
+python -m core.horlogium
 ```
 
 Then open `http://127.0.0.1:8733/apps/horlogium/ui/today.html`. The

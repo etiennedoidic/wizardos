@@ -8,7 +8,7 @@
    that same fixture pair. See README.md.
 
    The sheet is 365 days from the plan start (last day = start + 364).
-   Header and month labels match wizardos/core/horlogium.py:
+   Header and month labels match core/horlogium.py:
    format_span → "Dec 11 2026 → Dec 10 2027", format_month_label → "Dec 2026".
    The first in-range day of a new year is a year boundary (class is-year). */
 (function () {

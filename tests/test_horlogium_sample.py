@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wizardos.core.horlogium import document_decision  # noqa: E402
+from core.horlogium import document_decision  # noqa: E402
 
 UI = ROOT / "apps" / "horlogium" / "ui"
 

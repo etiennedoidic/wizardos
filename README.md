@@ -37,7 +37,7 @@ If the unix user already exists (a renter with SSH, or you re-running):
 ## Horlogium
 
 The year sheet and the today list are `apps/horlogium/ui/`. Today is a
-service in `wizardos.core.horlogium`: `GET /api/today` and an append-only
+service in `core.horlogium`: `GET /api/today` and an append-only
 oplog at `$WOS_DATA/horlogium/oplog.jsonl`. The page only renders what
 that API returns. See `apps/horlogium/ui/README.md`.
 

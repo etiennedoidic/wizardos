@@ -42,10 +42,10 @@ is ``window.HORLOGIUM_CONFIG.host`` in ``apps/horlogium/ui/config.js``
   files. The year sheet uses these when ``/api/plan/`` has no such id.
 
 A handler returns a dict or a ``(status, payload)`` pair, or raises
-:class:`HTTPError` (the server's class when ``wizardos.core.server``
+:class:`HTTPError` (the server's class when ``core.server``
 imports, otherwise the same shape defined here).
 
-``python -m wizardos.core.horlogium`` serves the API and the UI on
+``python -m core.horlogium`` serves the API and the UI on
 ``127.0.0.1`` (``WOS_PORT``, default 8733).
 """
 
@@ -237,12 +237,12 @@ _oplog_locks_guard = threading.Lock()
 _oplog_locks: dict[str, threading.Lock] = {}
 
 try:
-    from wizardos.core.server import HTTPError as HTTPError
-    from wizardos.core.server import Response as Response
+    from core.server import HTTPError as HTTPError
+    from core.server import Response as Response
 except ImportError:
 
     class HTTPError(Exception):
-        """JSON error. Same constructor as ``wizardos.core.server.HTTPError``."""
+        """JSON error. Same constructor as ``core.server.HTTPError``."""
 
         def __init__(self, status, error, message, headers=None):
             super().__init__(message)
@@ -252,7 +252,7 @@ except ImportError:
             self.headers = dict(headers or {})
 
     class Response:
-        """Raw body. Same fields ``wizardos.core.server.Response`` uses."""
+        """Raw body. Same fields ``core.server.Response`` uses."""
 
         def __init__(self, status=200, payload=None, headers=None, content_type=None):
             self.status = status
@@ -264,7 +264,7 @@ except ImportError:
 def register(router: Any) -> None:
     """Mount Today, the oplog, and this service's plan files on ``router``.
 
-    ``wizardos.core.server`` calls this. The only method used is
+    ``core.server`` calls this. The only method used is
     ``add(method, pattern, handler)``.
     """
 
@@ -361,7 +361,7 @@ def default_data_dir() -> Path:
 def ui_dir() -> Path:
     """Return the Horlogium UI directory inside this repository."""
 
-    return Path(__file__).resolve().parents[2] / "apps" / "horlogium" / "ui"
+    return Path(__file__).resolve().parents[1] / "apps" / "horlogium" / "ui"
 
 
 def serve(data_dir: str | Path | None = None, host: str = "127.0.0.1", port: int = 0, ui: str | Path | None = None):
@@ -414,7 +414,7 @@ class _Server(ThreadingHTTPServer):
 
 
 class _Router:
-    """Enough of ``wizardos.core.server.Router`` to mount and dispatch.
+    """Enough of ``core.server.Router`` to mount and dispatch.
 
     ``{name}`` captures one path segment, the same way the real router does.
     """
