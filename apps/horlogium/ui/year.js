@@ -773,7 +773,7 @@
       list: item.list,
       source_note: item.source_note,
       by: item.by,
-      scrolls: item.scrolls,
+      refs: item.refs,
       notice: item.notice
     };
   }
@@ -1039,7 +1039,7 @@
     }
     addField(detailEl, "Estimate", item.est_source);
     addField(detailEl, "Goal", item.goal);
-    addField(detailEl, "Depends on", dependLabel(item.depends_on));
+    addField(detailEl, "Starts after", dependLabel(item.depends_on));
     addField(detailEl, "Cost", costLabel(item.cost));
     addField(detailEl, "Source note", item.source_note);
     addField(detailEl, "Notes", item.notes);

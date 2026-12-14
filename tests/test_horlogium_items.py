@@ -30,6 +30,7 @@ from core.plan_view import (  # noqa: E402
     planning_runs,
     scroll_count,
     shift_run,
+    starts_after,
 )
 
 UI = ROOT / "apps" / "horlogium" / "ui"
@@ -268,6 +269,31 @@ class PlanViewTest(unittest.TestCase):
         self.assertEqual(wire["by"], "human")
         self.assertFalse(wire["wait"])
         self.assertEqual(wire["category_rank"], 1)
+        self.assertEqual(wire["goal_rank"], 3)
+        self.assertEqual(wire["depends_on"], "50")
+        self.assertEqual(wire["refs"], ["bench-joint", "bench-apron"])
+        self.assertEqual(starts_after(wire), "Starts after 50")
+        explicit = normalize_item(
+            {
+                "id": 1,
+                "version": 1,
+                "intake_id": "kit-2026",
+                "task_id": 1,
+                "title": "Named ranks",
+                "type": "work",
+                "category": "shop",
+                "start": "2027-01-01",
+                "end": "2027-01-01",
+                "category_rank": 9,
+                "goal_rank": 4,
+                "depends_on": [12, 13],
+            }
+        )
+        self.assertEqual(explicit["category_rank"], 9)
+        self.assertEqual(explicit["goal_rank"], 4)
+        self.assertEqual(starts_after(explicit), "Starts after 12, 13")
+        self.assertEqual(starts_after({"title": "No predecessors"}), "")
+        self.assertEqual(starts_after({"depends_on": {"nope": True}}), "")
         legacy = normalize_item(
             {
                 "task_id": 14,
@@ -286,11 +312,12 @@ class PlanViewTest(unittest.TestCase):
         self.assertEqual(legacy["depends_on"], "12, 13")
         self.assertIsNone(normalize_item({"type": "habit-reserved", "start": "2027-01-01", "end": "2027-01-01"}))
 
-    def test_scrolls_come_from_the_note_when_the_wire_has_none(self):
-        self.assertEqual(scroll_count({"notes": "2 scrolls"}), 2)
-        self.assertEqual(scroll_count({"scrolls": 4}), 4)
-        self.assertEqual(scroll_count({"scrolls": ["a", "b", "c"]}), 3)
-        self.assertIsNone(scroll_count({"notes": "no count here"}))
+    def test_scroll_count_is_the_length_of_refs(self):
+        self.assertEqual(scroll_count({"refs": ["bench-joint", "bench-apron"]}), 2)
+        self.assertEqual(scroll_count({"refs": []}), 0)
+        self.assertIsNone(scroll_count({"notes": "2 scrolls", "source_note": "3 scrolls"}))
+        self.assertIsNone(scroll_count({"refs": "bench-joint"}))
+        self.assertIsNone(scroll_count({}))
 
     def test_planning_run_labels_the_wait_gap(self):
         items = [normalize_item(row) for row in _seed()]
@@ -322,6 +349,37 @@ class PlanViewTest(unittest.TestCase):
         self.assertEqual(by_id[906]["fields"]["end"], "2027-03-28")
         self.assertEqual(by_id[901]["before"]["start"], "2027-03-15")
         self.assertEqual(shift_run(items, 901, date(2027, 3, 15)), [])
+        span = [normalize_item({
+            "id": 8,
+            "version": 1,
+            "intake_id": "kit-2026",
+            "task_id": 8,
+            "title": "Planner schema",
+            "type": "planning",
+            "start": "2027-02-05",
+            "end": "2027-03-02",
+            "hours": 36,
+            "category": "study",
+            "notes": "2 scrolls",
+        })]
+        spanned = planning_runs(span)
+        self.assertEqual(spanned[0]["sessions"], 1)
+        self.assertEqual([day["date"] for day in spanned[0]["days"]], ["2027-02-05"])
+        self.assertIsNone(spanned[0]["scrolls"])
+        gapped = planning_runs([
+            normalize_item({
+                "id": 1, "version": 1, "intake_id": "kit-2026", "task_id": 3,
+                "title": "Outline", "type": "planning", "start": "2027-03-15",
+                "end": "2027-03-15", "category": "shop",
+            }),
+            normalize_item({
+                "id": 2, "version": 1, "intake_id": "kit-2026", "task_id": 3,
+                "title": "Outline", "type": "planning", "start": "2027-03-19",
+                "end": "2027-03-19", "category": "shop",
+            }),
+        ])
+        self.assertEqual([day["label"] for day in gapped[0]["days"]], ["Day 1 of 2", "Day 2 of 2"])
+        self.assertEqual([day["date"] for day in gapped[0]["days"]], ["2027-03-15", "2027-03-19"])
         lone = [normalize_item({
             "id": 1,
             "version": 1,
@@ -380,6 +438,13 @@ class ItemsSourceTest(unittest.TestCase):
             "interpretPatch",
         ):
             self.assertIn("function " + name, plan)
+        self.assertIn("function startsAfter", plan)
+        sort_key = plan.split("function itemSortKey", 1)[1].split("function compareItems", 1)[0]
+        self.assertLess(sort_key.index("category_rank"), sort_key.index("goal_rank"))
+        self.assertNotIn("scrolls?", plan)
+        self.assertNotIn("source_note next", plan)
+        view = (ROOT / "core" / "plan_view.py").read_text(encoding="utf-8")
+        self.assertNotIn("scrolls?", view)
         for name in ("resolveProfile", "applyProfile", "applyLayout", "layoutFromViewport", "storedProfile"):
             self.assertIn("function " + name, loader)
         self.assertIn("core.plan_view", plan)

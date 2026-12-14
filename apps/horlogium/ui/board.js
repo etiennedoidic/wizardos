@@ -110,7 +110,7 @@
 
   function runLabel(mark) {
     var text = mark.day.label;
-    if (mark.day.role === "session" && mark.day.index === 1 && mark.run.scrolls != null) {
+    if (mark.day.role === "session" && mark.day.index === 1 && mark.run.scrolls > 0) {
       text += " · " + mark.run.scrolls + (mark.run.scrolls === 1 ? " scroll" : " scrolls");
     }
     return text;
@@ -161,6 +161,13 @@
       run.className = "run-label";
       run.textContent = runLabel(mark);
       main.appendChild(run);
+    }
+    var after = global.HorlogiumPlan.startsAfter ? global.HorlogiumPlan.startsAfter(item) : "";
+    if (after) {
+      var hint = document.createElement("p");
+      hint.className = "starts-after";
+      hint.textContent = after;
+      main.appendChild(hint);
     }
     if (item.notice) {
       var note = document.createElement("p");

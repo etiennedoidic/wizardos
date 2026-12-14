@@ -12,12 +12,21 @@
       "hours": 1.5,
       "done": false,
       "rank": 10,
-      "notes": "2 scrolls",
+      "notes": "",
       "wait": false,
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     },
     {
       "id": 902,
@@ -31,12 +40,21 @@
       "hours": 2,
       "done": false,
       "rank": 20,
-      "notes": "2 scrolls",
+      "notes": "",
       "wait": false,
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     },
     {
       "id": 903,
@@ -55,7 +73,16 @@
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     },
     {
       "id": 904,
@@ -74,7 +101,16 @@
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     },
     {
       "id": 905,
@@ -93,7 +129,16 @@
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     },
     {
       "id": 906,
@@ -112,7 +157,16 @@
       "category": "shop",
       "list": "Bench",
       "source_note": null,
-      "by": "human"
+      "by": "human",
+      "refs": [
+        "bench-joint",
+        "bench-apron"
+      ],
+      "category_rank": 1,
+      "goal_rank": 3,
+      "depends_on": [
+        50
+      ]
     }
   ]
 }

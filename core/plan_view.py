@@ -13,10 +13,13 @@ Dependency problems come back as plain-text strings. At 940704e those
 strings are the ``conflicts`` list on a successful write, not an error
 status. A non-JSON error body is shown as itself.
 
-Plan items at that commit have no ``scrolls`` field. ``scroll_count``
-uses a numeric or list ``scrolls`` when a later service adds one.
-Otherwise it reads the first integer written next to the word
-``scroll`` in ``notes`` or ``source_note``.
+At ``303d398`` a planning task is one plan item per session day, and
+``refs`` is the list of note ids (scrolls) linked to that task. The
+scroll count is ``len(refs)``. ``notes`` and ``source_note`` are not
+read for it. ``category_rank``, ``goal_rank``, and ``depends_on`` are
+not on the plan item yet. When a later payload includes them, ordering
+uses category rank and then goal rank, and ``depends_on`` is a
+``Starts after`` hint. Missing fields keep the older fallback.
 """
 
 from __future__ import annotations
@@ -58,7 +61,6 @@ CATEGORY_RANK = {
 }
 UNKNOWN_RANK = 100
 
-_SCROLL_RE = re.compile(r"(\d+)\s+scrolls?\b", re.IGNORECASE)
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -139,48 +141,82 @@ def normalize_item(raw: Mapping[str, Any] | None, intake_id: str = "kit-2026") -
         "category_rank": cat_rank,
         "goal_rank": goal_rank,
         "h_per_week": _number_or_none(raw.get("h_per_week")),
-        "depends_on": "" if raw.get("depends_on") is None else str(raw.get("depends_on")).strip(),
-        "scrolls": raw.get("scrolls") if "scrolls" in raw else None,
+        "depends_on": depends_text(raw.get("depends_on")),
+        "refs": ref_ids(raw.get("refs")) if "refs" in raw else None,
     }
 
 
-def scroll_count(item: Mapping[str, Any] | None) -> int | None:
-    """How many scrolls a planning item carries.
+def ref_ids(value: Any) -> list[str] | None:
+    """Note ids on ``refs``. Anything that is not a list is absent."""
 
-    Peon #3 at 940704e does not store scrolls on a plan item. When
-    ``scrolls`` is an int, that is the count. When it is a list, the
-    count is its length. Otherwise the first integer in ``notes`` or
-    ``source_note`` next to the word ``scroll`` is the count.
+    if not isinstance(value, list):
+        return None
+    found: list[str] = []
+    for item in value:
+        if isinstance(item, bool) or item is None:
+            continue
+        text = str(item).strip()
+        if text:
+            found.append(text)
+    return found
+
+
+def scroll_count(item: Mapping[str, Any] | None) -> int | None:
+    """How many scrolls a plan item carries.
+
+    At 303d398 ``refs`` is the list of note ids linked to the task.
+    The schema calls those ids scrolls, so the count is ``len(refs)``.
+    Notes are not parsed. A missing or non-list ``refs`` is unknown.
     """
 
-    if not isinstance(item, Mapping):
+    if not isinstance(item, Mapping) or "refs" not in item:
         return None
-    if "scrolls" in item and item.get("scrolls") is not None:
-        value = item.get("scrolls")
-        if isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value if value >= 0 else None
-        if isinstance(value, list):
-            return len(value)
-        if isinstance(value, str) and value.strip().isdigit():
-            return int(value.strip())
-    for key in ("notes", "source_note"):
-        text = item.get(key)
-        if not isinstance(text, str):
-            continue
-        match = _SCROLL_RE.search(text)
-        if match:
-            return int(match.group(1))
-    return None
+    refs = ref_ids(item.get("refs"))
+    if refs is None:
+        return None
+    return len(refs)
+
+
+def depends_text(value: Any) -> str:
+    """Task ids from ``depends_on``, or empty when the field is absent.
+
+    A list of ids, a single id, or the fixture's comma-separated string
+    are all accepted. Other shapes are ignored.
+    """
+
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, list):
+        parts = [depends_text(item) for item in value]
+        return ", ".join(part for part in parts if part)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def starts_after(item: Mapping[str, Any] | None) -> str:
+    """``Starts after 12, 13`` when ``depends_on`` names predecessors."""
+
+    if not isinstance(item, Mapping):
+        return ""
+    text = depends_text(item.get("depends_on"))
+    if not text:
+        return ""
+    return "Starts after " + text
 
 
 def planning_runs(items: list[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
     """Group planning sessions that share ``task_id`` and ``intake_id``.
 
-    A wait item with the same key, and any calendar hole between the
-    first and last day of the group, is a wait-for-info gap. Session
-    labels are ``Day 2 of 5``. Wait days are not session days.
+    Peon #3 at 303d398 already emits one item per session day. Each
+    planning item is one session (``Day 2 of 5``). A spanning planning
+    row is still one session, not a day invented for each date inside
+    it. A wait item with the same key is the gap. Calendar holes are
+    not turned into wait days.
     """
 
     grouped: dict[tuple[Any, ...], dict[str, list[Mapping[str, Any]]]] = {}
@@ -299,52 +335,59 @@ def _build_run(
     planning: list[Mapping[str, Any]],
     waits: list[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    pieces = list(planning) + [item for item in waits if _run_key(item) == key]
+    planning_sorted = sorted(planning, key=lambda item: (str(item.get("start")), str(item.get("id"))))
+    waits_sorted = [item for item in waits if _run_key(item) == key]
+    waits_sorted.sort(key=lambda item: (str(item.get("start")), str(item.get("id"))))
+    pieces = list(planning_sorted) + list(waits_sorted)
     start = min(date.fromisoformat(str(item["start"])) for item in pieces)
     end = max(date.fromisoformat(str(item["end"])) for item in pieces)
-    session_dates: list[str] = []
+    total = len(planning_sorted)
+    marked: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(planning_sorted, start=1):
+        # One session per planning item. Do not walk the dates inside a span.
+        if str(item["start"]) in marked:
+            continue
+        marked[str(item["start"])] = {
+            "date": str(item["start"]),
+            "role": "session",
+            "label": f"Day {index} of {total}",
+            "item_id": item.get("id"),
+            "index": index,
+            "count": total,
+        }
     wait_dates: list[str] = []
-    day = start
-    while day <= end:
-        iso = day.isoformat()
-        if _covers(waits, iso) or not _covers(planning, iso):
-            wait_dates.append(iso)
-        else:
-            session_dates.append(iso)
-        day += timedelta(days=1)
-    total = len(session_dates)
+    for item in waits_sorted:
+        day = date.fromisoformat(str(item["start"]))
+        last = date.fromisoformat(str(item["end"]))
+        while day <= last:
+            wait_dates.append(day.isoformat())
+            day += timedelta(days=1)
+    lengths = _wait_lengths(wait_dates)
+    for iso, length in lengths.items():
+        if iso in marked:
+            continue
+        label = "Waiting for info · 1 day" if length == 1 else f"Waiting for info · {length} days"
+        marked[iso] = {
+            "date": iso,
+            "role": "wait",
+            "label": label,
+            "item_id": _covering_id(waits_sorted, iso),
+            "index": None,
+            "count": length,
+        }
     days: list[dict[str, Any]] = []
-    seen = 0
-    wait_run = _wait_lengths(wait_dates)
-    cursor = start
-    while cursor <= end:
-        iso = cursor.isoformat()
-        edge = "both" if cursor == start and cursor == end else "start" if cursor == start else "end" if cursor == end else ""
-        if iso in session_dates:
-            seen += 1
-            label = f"Day {seen} of {total}"
-            role = "session"
-            item_id = _covering_id(planning, iso)
-            count = None
+    ordered = sorted(marked)
+    for position, iso in enumerate(ordered):
+        entry = dict(marked[iso])
+        if len(ordered) == 1:
+            entry["edge"] = "both"
+        elif position == 0:
+            entry["edge"] = "start"
+        elif position == len(ordered) - 1:
+            entry["edge"] = "end"
         else:
-            label = f"Waiting for info · {wait_run.get(iso, 1)} days"
-            if wait_run.get(iso, 1) == 1:
-                label = "Waiting for info · 1 day"
-            role = "wait"
-            item_id = _covering_id(waits, iso)
-            count = wait_run.get(iso, 1)
-        days.append(
-            {
-                "date": iso,
-                "role": role,
-                "label": label,
-                "edge": edge,
-                "item_id": item_id,
-                "index": seen if role == "session" else None,
-                "count": total if role == "session" else count,
-            }
-        )
-        cursor += timedelta(days=1)
+            entry["edge"] = ""
+        days.append(entry)
     scrolls = None
     for piece in pieces:
         count = scroll_count(piece)

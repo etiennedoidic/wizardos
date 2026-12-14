@@ -169,15 +169,25 @@ label says those edits are not saved. An empty `{items:[]}` is a real
 answer, not the fixture.
 
 A planning task (`type` `planning`, or the older word `plan`) that
-shares `intake_id` and `task_id` is one run: `Day 2 of 5` across the
-days, a dotted `Waiting for info` gap, and one move for every piece.
-Peon #3 items have no `scrolls` field. When `scrolls` is a number or a
-list the page uses it. Otherwise it reads the first integer next to the
-word `scroll` in `notes` or `source_note`.
+shares `intake_id` and `task_id` is one run. Peon #3 emits one plan
+item per session day, so each of those items is `Day 2 of 5`. A wait
+item with the same key is the dotted `Waiting for info` gap. Moving
+one piece moves the whole run. A planning row that still spans several
+days stays one session. The page does not invent a session for each
+date inside it, and it does not turn a calendar hole into a wait.
+
+Scrolls are the note ids on `refs`. The count is `refs.length`. Notes
+and `source_note` are not parsed for it.
+
+`category_rank`, `goal_rank`, and `depends_on` are not on plan items
+yet. When a payload includes them, ordering and the over-full flag use
+the user's rank, then category rank, then goal rank. `depends_on` is
+shown as `Starts after` followed by those ids. When a field is absent,
+category rank still comes from the category name, goal rank follows
+that, and there is no hint.
 
 Over-full days are a plain-text note. The flagged item is the one that
-crosses the day's share of the 24 hour week, after ordering by the
-user's rank, then goal rank, then category rank.
+crosses the day's share of the 24 hour week, after that same order.
 
 ## Today
 

@@ -3,9 +3,10 @@
    interpretPatch copy core.plan_view. Keep them in step. The page writes
    only through HorlogiumLoad.patchItem, then reloads. A missing API keeps
    edits in memory and HorlogiumLoad.UNSAVED_LABEL says they are not saved.
-   Peon #3 plan items have no scrolls field. scrollCount uses a numeric or
-   list scrolls when present, otherwise the first integer in notes or
-   source_note next to the word scroll. */
+   At 303d398 each planning day is its own item, and scrollCount is
+   refs.length. Notes are not parsed. category_rank, then goal_rank,
+   break ordering ties when those fields are present. depends_on is a
+   Starts after hint. Missing fields keep the older fallback. */
 (function (global) {
   "use strict";
 
@@ -109,8 +110,8 @@
   function itemSortKey(item) {
     return [
       Number(item.rank) || 0,
-      Number(item.goal_rank) || 0,
       Number(item.category_rank) || 0,
+      Number(item.goal_rank) || 0,
       String(item.title || "").toLowerCase(),
       String(item.id || "")
     ];
@@ -567,26 +568,49 @@
       category_rank: catRank,
       goal_rank: goal,
       h_per_week: numberOrNull(raw.h_per_week),
-      depends_on: raw.depends_on == null ? "" : String(raw.depends_on).trim(),
-      scrolls: Object.prototype.hasOwnProperty.call(raw, "scrolls") ? raw.scrolls : null,
+      depends_on: dependsText(raw.depends_on),
+      refs: Object.prototype.hasOwnProperty.call(raw, "refs") ? refIds(raw.refs) : null,
       notice: raw.notice || ""
     };
   }
 
+  function refIds(value) {
+    if (!value || typeof value.length !== "number" || typeof value === "string") return null;
+    var found = [];
+    for (var i = 0; i < value.length; i += 1) {
+      if (value[i] == null || typeof value[i] === "boolean") continue;
+      var text = String(value[i]).trim();
+      if (text) found.push(text);
+    }
+    return found;
+  }
+
   function scrollCount(item) {
-    if (!item) return null;
-    if (Object.prototype.hasOwnProperty.call(item, "scrolls") && item.scrolls != null) {
-      if (typeof item.scrolls === "number" && item.scrolls >= 0) return item.scrolls;
-      if (Object.prototype.toString.call(item.scrolls) === "[object Array]") return item.scrolls.length;
-      if (typeof item.scrolls === "string" && /^\d+$/.test(item.scrolls.trim())) return parseInt(item.scrolls.trim(), 10);
+    if (!item || !Object.prototype.hasOwnProperty.call(item, "refs")) return null;
+    var refs = refIds(item.refs);
+    if (!refs) return null;
+    return refs.length;
+  }
+
+  function dependsText(value) {
+    if (value == null || typeof value === "boolean") return "";
+    if (typeof value.length === "number" && typeof value !== "string") {
+      var parts = [];
+      for (var i = 0; i < value.length; i += 1) {
+        var part = dependsText(value[i]);
+        if (part) parts.push(part);
+      }
+      return parts.join(", ");
     }
-    var texts = [item.notes, item.source_note];
-    for (var i = 0; i < texts.length; i += 1) {
-      if (typeof texts[i] !== "string") continue;
-      var match = /(\d+)\s+scrolls?\b/i.exec(texts[i]);
-      if (match) return parseInt(match[1], 10);
-    }
-    return null;
+    if (typeof value === "number" && isFinite(value)) return String(value);
+    if (typeof value === "string") return value.trim();
+    return "";
+  }
+
+  function startsAfter(item) {
+    var text = item ? dependsText(item.depends_on) : "";
+    if (!text) return "";
+    return "Starts after " + text;
   }
 
   function isPlanning(item) {
@@ -637,64 +661,68 @@
     return runs;
   }
 
+  function byStart(a, b) {
+    if (a.start !== b.start) return a.start < b.start ? -1 : 1;
+    return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+  }
+
   function buildRun(planning, waits) {
-    var pieces = planning.concat(waits);
+    var sessions = planning.slice().sort(byStart);
+    var gaps = waits.slice().sort(byStart);
+    var pieces = sessions.concat(gaps);
     var start = pieces[0].start;
     var end = pieces[0].end;
     pieces.forEach(function (piece) {
       if (piece.start < start) start = piece.start;
       if (piece.end > end) end = piece.end;
     });
-    var sessionDates = [];
-    var waitDates = [];
-    var cursor = parseIso(start);
-    var last = parseIso(end);
-    while (cursor && last && cursor.getTime() <= last.getTime()) {
-      var isoDay = iso(cursor);
-      if (covers(waits, isoDay) || !covers(planning, isoDay)) waitDates.push(isoDay);
-      else sessionDates.push(isoDay);
-      cursor = addDays(cursor, 1);
-    }
-    var lengths = waitLengths(waitDates);
-    var days = [];
-    var seen = 0;
-    cursor = parseIso(start);
-    while (cursor && last && cursor.getTime() <= last.getTime()) {
-      var dayIso = iso(cursor);
-      var edge = "";
-      if (dayIso === start && dayIso === end) edge = "both";
-      else if (dayIso === start) edge = "start";
-      else if (dayIso === end) edge = "end";
-      var role = "wait";
-      for (var s = 0; s < sessionDates.length; s += 1) {
-        if (sessionDates[s] === dayIso) role = "session";
-      }
-      var label;
-      var index = null;
-      var count;
-      var itemId;
-      if (role === "session") {
-        seen += 1;
-        index = seen;
-        count = sessionDates.length;
-        label = "Day " + seen + " of " + count;
-        itemId = coveringId(planning, dayIso);
-      } else {
-        count = lengths[dayIso] || 1;
-        label = "Waiting for info · " + count + (count === 1 ? " day" : " days");
-        itemId = coveringId(waits, dayIso);
-      }
-      days.push({
+    var marked = {};
+    var order = [];
+    sessions.forEach(function (item, index) {
+      var dayIso = String(item.start);
+      if (marked[dayIso]) return;
+      order.push(dayIso);
+      marked[dayIso] = {
         date: dayIso,
-        role: role,
-        label: label,
-        edge: edge,
-        item_id: itemId,
-        index: index,
+        role: "session",
+        label: "Day " + (index + 1) + " of " + sessions.length,
+        item_id: item.id,
+        index: index + 1,
+        count: sessions.length
+      };
+    });
+    var waitDates = [];
+    gaps.forEach(function (item) {
+      var cursor = parseIso(item.start);
+      var last = parseIso(item.end);
+      while (cursor && last && cursor.getTime() <= last.getTime()) {
+        waitDates.push(iso(cursor));
+        cursor = addDays(cursor, 1);
+      }
+    });
+    var lengths = waitLengths(waitDates);
+    waitDates.forEach(function (dayIso) {
+      if (marked[dayIso]) return;
+      var count = lengths[dayIso] || 1;
+      order.push(dayIso);
+      marked[dayIso] = {
+        date: dayIso,
+        role: "wait",
+        label: "Waiting for info · " + count + (count === 1 ? " day" : " days"),
+        item_id: coveringId(gaps, dayIso),
+        index: null,
         count: count
-      });
-      cursor = addDays(cursor, 1);
-    }
+      };
+    });
+    order.sort();
+    var days = order.map(function (dayIso, position) {
+      var entry = marked[dayIso];
+      if (order.length === 1) entry.edge = "both";
+      else if (position === 0) entry.edge = "start";
+      else if (position === order.length - 1) entry.edge = "end";
+      else entry.edge = "";
+      return entry;
+    });
     var scrolls = null;
     pieces.forEach(function (piece) {
       var count = scrollCount(piece);
@@ -702,13 +730,13 @@
       scrolls = scrolls == null ? count : Math.max(scrolls, count);
     });
     return {
-      intake_id: planning[0].intake_id || "",
-      task_id: planning[0].task_id,
-      title: planning[0].title || "Planning",
+      intake_id: sessions[0].intake_id || "",
+      task_id: sessions[0].task_id,
+      title: sessions[0].title || "Planning",
       start: start,
       end: end,
       scrolls: scrolls,
-      sessions: sessionDates.length,
+      sessions: sessions.length,
       pieces: pieces,
       days: days
     };
@@ -846,6 +874,7 @@
     normalizeItem: normalizeItem,
     planningRuns: planningRuns,
     scrollCount: scrollCount,
+    startsAfter: startsAfter,
     shiftRun: shiftRun,
     patchPayload: patchPayload,
     interpretPatch: interpretPatch

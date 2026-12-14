@@ -469,6 +469,7 @@ html[data-profile="phone"] .tools button {
 }
 
 .run-label,
+.starts-after,
 .item-note {
   margin: 0.2rem 0 0;
   font-family: ui-monospace, "Liberation Mono", "Courier New", monospace;
