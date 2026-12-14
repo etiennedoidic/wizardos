@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Plan my year</title>
+  <script>
+    (function () {
+      var key = "wos.profile";
+      var query = new URLSearchParams(location.search).get("profile");
+      var stored = "";
+      try { stored = localStorage.getItem(key) || ""; } catch (err) { stored = ""; }
+      var profile = query === "eink" || query === "phone" ? query : (stored === "eink" ? "eink" : "phone");
+      document.documentElement.setAttribute("data-profile", profile);
+    })();
+  </script>
+  <link rel="stylesheet" href="/shell/css/base.css">
+  <link rel="stylesheet" href="/shell/css/phone.css">
+  <link rel="stylesheet" href="/shell/css/eink.css">
+  <link rel="stylesheet" href="seance.css">
+</head>
+<body>
+  <main class="screen">
+    <h1>WizardOS</h1>
+    <p>Plan my year opens over this page.</p>
+    <button type="button" class="btn" id="open-seance">Plan my year</button>
+  </main>
+  <noscript>
+    <p>Plan my year needs JavaScript.</p>
+  </noscript>
+  <script src="seance.js"></script>
+</body>
+</html>

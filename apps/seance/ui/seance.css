@@ -1,0 +1,128 @@
+/* Plan my year. Quiet black and white. No motion.
+   Profiles follow the shell: html[data-profile="phone"] and
+   html[data-profile="eink"]. Shell stylesheets load first when the
+   server has them. These rules keep the Seance sheet black and white. */
+
+html { color-scheme: light; }
+body {
+  margin: 0;
+  background: #fff;
+  color: #000;
+  font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  line-height: 1.45;
+}
+.screen { max-width: 42rem; margin: 0 auto; padding: 1rem 1rem 8rem; }
+.screen .btn {
+  background: #fff;
+  color: #000;
+  border: 2px solid #000;
+  border-radius: 0;
+  padding: 0.5rem 0.75rem;
+  min-height: 44px;
+}
+h1, h2, h3 { margin: 0 0 0.5rem; line-height: 1.2; font-weight: 700; }
+p { margin: 0 0 0.75rem; }
+button, input { font: inherit; color: inherit; }
+
+#seance-plan.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 80vh;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 1rem;
+  background: #fff;
+  color: #000;
+  border: 0;
+  border-top: 3px solid #000;
+  border-radius: 0;
+  box-shadow: none;
+}
+#seance-plan.sheet[hidden] { display: none; }
+#seance-plan *,
+#seance-plan *::before,
+#seance-plan *::after {
+  animation: none !important;
+  transition: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
+#seance-plan .bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 2px solid #000;
+}
+#seance-plan .titles { flex: 1 1 14rem; }
+#seance-plan .bar > .row { margin-left: auto; }
+#seance-plan h1 { font-size: 1.6rem; }
+#seance-plan h2 { font-size: 1.3rem; margin-top: 1rem; }
+#seance-plan h3 { font-size: 1.1rem; border-bottom: 1px solid #000; padding-bottom: 0.25rem; }
+#seance-plan .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+#seance-plan .stack > * + * { margin-top: 0.75rem; }
+#seance-plan label { display: block; font-weight: 700; margin-bottom: 0.25rem; }
+#seance-plan .field,
+#seance-plan .btn {
+  background: #fff;
+  color: #000;
+  border: 2px solid #000;
+  border-radius: 0;
+  padding: 0.5rem 0.75rem;
+  min-height: 2.75rem;
+}
+#seance-plan .field { width: 100%; box-sizing: border-box; }
+#seance-plan .btn.primary { background: #000; color: #fff; font-weight: 700; }
+#seance-plan .btn[disabled] { opacity: 1; background: #fff; color: #000; border-style: dashed; }
+#seance-plan .btn[aria-pressed="true"] { font-weight: 700; border-width: 3px; }
+#seance-plan .notice,
+#seance-plan .error,
+#seance-plan .agent-box {
+  border: 2px solid #000;
+  padding: 0.75rem;
+  background: #fff;
+  color: #000;
+}
+#seance-plan .agent-box { border-style: dashed; }
+#seance-plan .agent-label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 0.5rem;
+}
+#seance-plan .estimate,
+#seance-plan .month { border-bottom: 2px solid #000; padding: 0.35rem 0; }
+#seance-plan .section { margin-top: 0.75rem; }
+#seance-plan :focus-visible { outline: 3px solid #000; outline-offset: 2px; }
+
+html[data-profile="phone"] { font-size: 18px; }
+html[data-profile="phone"] #seance-plan .btn,
+html[data-profile="phone"] #seance-plan .field { min-height: 44px; }
+
+html[data-profile="eink"] { font-size: 22px; }
+html[data-profile="eink"] #seance-plan.sheet { border-top-width: 5px; }
+html[data-profile="eink"] #seance-plan h1 { font-size: 2rem; }
+html[data-profile="eink"] #seance-plan .bar,
+html[data-profile="eink"] #seance-plan .estimate,
+html[data-profile="eink"] #seance-plan .month,
+html[data-profile="eink"] #seance-plan h3 { border-width: 3px; }
+html[data-profile="eink"] #seance-plan .btn,
+html[data-profile="eink"] #seance-plan .field,
+html[data-profile="eink"] #seance-plan .notice,
+html[data-profile="eink"] #seance-plan .error,
+html[data-profile="eink"] #seance-plan .agent-box {
+  border-width: 3px;
+  min-height: 3.25rem;
+  font-size: 1.15rem;
+}
+html[data-profile="eink"] #seance-plan .btn.primary { border-width: 5px; }
+html[data-profile="eink"] #seance-plan .agent-box { border-style: dashed; }
+html[data-profile="eink"] #seance-plan .agent-label::before { content: "[AGENT] "; }
+html[data-profile="eink"] #seance-plan,
+html[data-profile="eink"] #seance-plan * { border-radius: 0 !important; }
