@@ -22,6 +22,12 @@ task has one row per occurrence. Each row also carries ``category_rank``
 (1 is the first category in the plan), ``goal_rank`` (1 is the first goal
 in that category), and ``depends_on`` (task ids, ``[]`` when none).
 
+On the dev server the same route reads the plan items
+``POST /api/plan/generate`` stored. The file id is that response's
+``id`` (``plan-<intake id>``, for example ``plan-house.json``). This
+module is the only one that registers the route. An id that is not a
+generated dev plan and not a store plan is 404 ``unknown plan``.
+
 TSV
 ---
 ``render_tsv`` is UTF-8, ``\\n`` line endings, one data row per scheduled
@@ -186,6 +192,7 @@ from core.planner import (
     PLAN_LATER_TITLE,
     PlanResult,
     PlannerError,
+    ScheduledRow,
     _Recur,
     _parse_recur,
     plan,
@@ -924,19 +931,25 @@ def _handle_plan(request: Any) -> Any:
     if split is None:
         return _text(404, b"not found\n")
     plan_id, extension = split
-    store = _store_from(request)
-    if store is None:
-        return _text(500, b"plan store is not configured\n")
+    query = _query_lists(getattr(request, "query", None) or {})
     try:
-        options = _options(_query_lists(getattr(request, "query", None) or {}))
-        scheduled = schedule_plan(store, plan_id, **options["schedule"])
+        scheduled = _scheduled_dev_plan(request, plan_id)
+        if scheduled is None:
+            store = _store_from(request)
+            if store is None:
+                return _text(500, b"plan store is not configured\n")
+            options = _options(query)
+            scheduled = schedule_plan(store, plan_id, **options["schedule"])
+            dtstamp = options["dtstamp"]
+        else:
+            dtstamp = _dtstamp(_one(query, "dtstamp")) if "dtstamp" in query else None
     except (PlannerError, PlanExportError, ValueError) as exc:
         return _text(400, f"bad request: {exc}\n")
     if scheduled is None:
         return _text(404, b"unknown plan\n")
     return _response(
         200,
-        _render(scheduled, extension, options["dtstamp"]),
+        _render(scheduled, extension, dtstamp),
         content_type=_CONTENT_TYPES[extension],
     )
 
@@ -952,6 +965,111 @@ def _split_plan_file(plan_file: str) -> tuple[str, str] | None:
                 return plan_id, extension
             return None
     return None
+
+
+def _scheduled_dev_plan(request: Any, plan_id: str) -> ScheduledPlan | None:
+    """Stored plan items for ``plan-<intake id>``, or None when that plan is absent.
+
+    Only a request whose config names a data directory is considered, so
+    a store-only export never opens ``~/.wos-dev``.
+    """
+
+    config = getattr(request, "config", None)
+    data_dir = getattr(config, "data_dir", None) if config is not None else None
+    if data_dir is None or not plan_id.startswith("plan-"):
+        return None
+    intake_id = plan_id[len("plan-"):]
+    if not intake_id:
+        return None
+    from core.devdb import DevDB, DevDBError
+
+    try:
+        with DevDB.open(data_dir) as db:
+            intake = db.get_intake(intake_id)
+    except DevDBError:
+        return None
+    if intake is None or intake.get("step") != "plan":
+        return None
+    return _plan_from_items(plan_id, intake)
+
+
+def _plan_from_items(plan_id: str, intake: Mapping[str, Any]) -> ScheduledPlan:
+    """One export row per stored plan item, in rank order."""
+
+    items = list(intake.get("plan_items") or [])
+    items.sort(
+        key=lambda item: (
+            item.get("rank") is None,
+            item.get("rank") if item.get("rank") is not None else 0,
+            int(item["id"]),
+        )
+    )
+    tasks = {
+        int(task["id"]): task
+        for task in intake.get("tasks") or []
+        if isinstance(task, Mapping) and task.get("id") is not None
+    }
+    rows: list[ScheduledRow] = []
+    meta: dict[int, TaskMeta] = {}
+    for item in items:
+        if item.get("task_id") is None:
+            continue
+        task_id = int(item["task_id"])
+        task = tasks.get(task_id)
+        rows.append(
+            ScheduledRow(
+                task_id=task_id,
+                title=str(item.get("title") or ""),
+                type=str(item.get("type") or ""),
+                start=str(item["start"]),
+                end=str(item["end"]),
+                hours=float(item.get("hours") or 0),
+                notes=item.get("notes") if isinstance(item.get("notes"), str) else "",
+                wait=bool(item.get("wait")),
+                refs=tuple(item.get("refs") or []),
+                category_rank=int(item.get("category_rank") or 0),
+                goal_rank=int(item.get("goal_rank") or 0),
+                depends_on=tuple(int(dep) for dep in item.get("depends_on") or []),
+            )
+        )
+        if task_id not in meta:
+            meta[task_id] = _meta_from_item(item, task)
+    return ScheduledPlan(
+        plan_id=plan_id,
+        result=PlanResult(rows=tuple(rows), overload_weeks=(), unscheduled=()),
+        tasks=meta,
+    )
+
+
+def _meta_from_item(item: Mapping[str, Any], task: Mapping[str, Any] | None) -> TaskMeta:
+    est_source = ""
+    recur = None
+    cost = ""
+    uses_rule = False
+    if task is not None:
+        if isinstance(task.get("est_source"), str):
+            est_source = task["est_source"]
+        if isinstance(task.get("recur"), str):
+            recur = task["recur"]
+        if type(task.get("cost")) is int:
+            cost = str(task["cost"])
+        uses_rule = bool(task.get("recur_rule"))
+    elif item.get("title") == PLAN_LATER_TITLE:
+        est_source = PLAN_LATER_SOURCE
+    return TaskMeta(
+        id=int(item["task_id"]),
+        title=str(item.get("title") or ""),
+        type=str(item.get("type") or ""),
+        category=item.get("category") if isinstance(item.get("category"), str) else "",
+        goal=item.get("list") if isinstance(item.get("list"), str) else "",
+        est_source=est_source,
+        source_note=item.get("source_note") if isinstance(item.get("source_note"), str) else "",
+        recur=recur,
+        depends_on=tuple(sorted(int(dep) for dep in item.get("depends_on") or [])),
+        cost=cost,
+        uses_recur_rule=uses_rule,
+        refs=tuple(item.get("refs") or ()),
+    )
 
 
 def _store_from(request: Any) -> Store | None:

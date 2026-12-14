@@ -262,6 +262,42 @@ span overlaps that inclusive range:
 }
 ```
 
+`GET /api/plan/items?task_id=1,2,3` returns the plan items for those
+task ids and does not require a date range. The value is a
+comma-separated list of positive integers. The item objects are the
+same shape as every other plan item.
+
+```json
+{
+  "task_id": [1, 2, 3],
+  "items": []
+}
+```
+
+`from` and `to` may be sent with `task_id`. The items are the
+intersection: those tasks, and a span that overlaps the inclusive
+range. That response also includes `from` and `to`.
+
+A `task_id` value that is not that list is HTTP 400. The body is plain
+text, one sentence, not a JSON object:
+
+```
+task_id must be a comma-separated list of task ids
+```
+
+`GET /api/plan/<id>.json`, `.tsv`, and `.ics` export the plan
+`POST /api/plan/generate` stored. `<id>` is that response's `id`,
+for example `plan-house.json` for intake `house`. Only
+`core.plan_export` registers this route. An unknown id is HTTP 404
+and the body is the plain text `unknown plan`.
+
+JSON is `rows`, `overload_weeks`, and `unscheduled`. Each row is one
+stored plan item and keeps `task_id`, `title`, `type`, `start`, `end`,
+`hours`, `notes`, `wait`, `refs`, `category_rank`, `goal_rank`, and
+`depends_on`. TSV and iCalendar keep their existing columns. A file
+written from stored items has an empty `overload_weeks` and an empty
+`unscheduled`.
+
 `PATCH /api/plan/items/{id}` changes `start`, `end`, `done`, or `rank`.
 Send `base_version`. A stale `base_version` is HTTP 409 and does not
 write. After a successful write the response is HTTP 200. Dependency

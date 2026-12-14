@@ -439,10 +439,16 @@ class DevDB:
         intake_id: str | None,
         start: str | None,
         end: str | None,
+        task_ids: Sequence[int] | None = None,
     ) -> list[dict[str, Any]]:
+        wanted = None if task_ids is None else {int(task_id) for task_id in task_ids}
         found: list[dict[str, Any]] = []
         for doc in self._docs(intake_id):
             for item in doc["plan_items"]:
+                if wanted is not None:
+                    raw_id = item.get("task_id")
+                    if raw_id is None or int(raw_id) not in wanted:
+                        continue
                 if start is not None and end is not None:
                     if item["start"] <= end and item["end"] >= start:
                         found.append(item)

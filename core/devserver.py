@@ -9,7 +9,10 @@ repository root::
 ``~/.wos-dev`` when omitted). The process serves that directory's
 static files and every route registered by:
 
-* plan export (``GET /api/plan/{id}.json|.tsv|.ics``)
+* plan export (``GET /api/plan/{id}.json|.tsv|.ics``, one registrar).
+  ``id`` is the id ``POST /api/plan/generate`` returns (``plan-<intake>``)
+  and the file is that intake's stored plan items. A store plan id still
+  exports from ``request.config.store`` when the dev plan is absent.
 * ledger
 * habit log
 * intake (``GET`` and ``PUT /api/intake/{id}``)

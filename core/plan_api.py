@@ -11,6 +11,9 @@
   ``status`` ``generated``.
 * ``GET /api/plan/items?from=&to=`` — items whose span overlaps the
   inclusive range. Daily, weekly, and yearly views use the same query.
+  ``task_id=1,2,3`` returns those tasks with no date range. Both
+  together are the intersection. A bad ``task_id`` is HTTP 400 and the
+  body is one plain sentence.
 * ``PATCH /api/plan/items/{id}`` — change any of ``start``, ``end``,
   ``done``, and ``rank``. Send ``base_version``. A stale value is 409.
   After a successful write the handler rechecks ``depends_on`` and
@@ -173,16 +176,35 @@ def _handle_generate(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]
         return error_body(exc)
 
 
-def _handle_items(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+_TASK_IDS = "task_id must be a comma-separated list of task ids"
+
+
+class _PlainError(Exception):
+    """HTTP 400 whose body is one sentence, not a JSON object."""
+
+
+def _handle_items(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any] | str]:
     try:
-        start = _query_day(request, "from")
-        end = _query_day(request, "to")
-        if start > end:
-            raise DevDBError("from is after to")
+        task_ids = _parse_task_ids(request)
+        ranged = _query_present(request, "from") or _query_present(request, "to")
+        if task_ids is None or ranged:
+            start = _query_day(request, "from")
+            end = _query_day(request, "to")
+            if start > end:
+                raise DevDBError("from is after to")
+        else:
+            start = None
+            end = None
         intake_id = _query_first(request, "intake_id")
         with open_from_request(request) as db:
-            items = db.list_plan_items(intake_id, start, end)
+            items = db.list_plan_items(intake_id, start, end, task_ids)
+        if task_ids is not None and start is None:
+            return {"task_id": task_ids, "items": items}
+        if task_ids is not None:
+            return {"task_id": task_ids, "from": start, "to": end, "items": items}
         return {"from": start, "to": end, "items": items}
+    except _PlainError as exc:
+        return 400, f"{exc}\n"
     except DevDBError as exc:
         return error_body(exc)
 
@@ -299,6 +321,40 @@ def _dependency_conflicts(db: DevDB, item: dict[str, Any]) -> list[str]:
                     f"before this item ends {item.get('end')}"
                 )
     return reasons
+
+
+def _parse_task_ids(request: Any) -> list[int] | None:
+    """Comma-separated positive task ids, or None when the query is absent."""
+
+    query = getattr(request, "query", None) or {}
+    if "task_id" not in query:
+        return None
+    values = query.get("task_id")
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, list) or not values:
+        raise _PlainError(_TASK_IDS)
+    raw = ",".join(str(item) for item in values)
+    found: list[int] = []
+    if not raw.strip():
+        raise _PlainError(_TASK_IDS)
+    for piece in raw.split(","):
+        token = piece.strip()
+        if not token.isdigit():
+            raise _PlainError(_TASK_IDS)
+        number = int(token)
+        if number < 1:
+            raise _PlainError(_TASK_IDS)
+        if number not in found:
+            found.append(number)
+    if not found:
+        raise _PlainError(_TASK_IDS)
+    return found
+
+
+def _query_present(request: Any, name: str) -> bool:
+    query = getattr(request, "query", None) or {}
+    return name in query
 
 
 def _query_first(request: Any, name: str) -> str | None:

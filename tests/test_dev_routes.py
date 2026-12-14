@@ -596,6 +596,7 @@ class RouterSpecificityTests(unittest.TestCase):
         self.assertIn(("GET", "/api/ledger/purchases"), mounted)
         self.assertIn(("GET", "/api/habit-log"), mounted)
         self.assertIn(("GET", "/api/plan/{plan_file}"), mounted)
+        self.assertEqual(mounted.count(("GET", "/api/plan/{plan_file}")), 1)
 
     def test_intake_path_is_registered_once(self) -> None:
         router = build_router()
