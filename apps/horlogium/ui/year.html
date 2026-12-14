@@ -15,8 +15,12 @@
     })();
   </script>
   <link rel="stylesheet" href="year.css">
+  <link rel="stylesheet" href="board.css">
   <script src="config.js" defer></script>
   <script src="load.js" defer></script>
+  <script src="plan.js" defer></script>
+  <script src="edit.js" defer></script>
+  <script src="board.js" defer></script>
 </head>
 <body>
   <main class="sheet">
@@ -27,17 +31,29 @@
           <h1 id="plan-title">Year</h1>
           <p id="range" class="range"></p>
           <p id="sample" class="sample" hidden>Sample data</p>
+          <p id="live" class="live" role="status" aria-live="polite"></p>
+          <p id="hint" class="hint">Space or Enter picks up the grip. Arrow keys move. Enter drops. Escape cancels.</p>
           <p id="status" class="status">Loading the plan…</p>
+          <p id="conflicts" class="conflicts"></p>
         </div>
         <div class="tools">
-          <a id="today-link" href="today.html">Today</a>
+          <a id="today-link" href="today.html">Day</a>
+          <a id="week-link" href="week.html">Week</a>
+          <button type="button" id="undo" disabled>Undo</button>
           <button type="button" id="mode-toggle" aria-pressed="false">Eink</button>
           <button type="button" id="print-sheet">Print</button>
         </div>
       </div>
-      <ul id="legend" class="legend"></ul>
+      <nav class="pager" aria-label="Pages">
+        <button type="button" id="page-prev">Previous page</button>
+        <span id="page-label">Page 1</span>
+        <button type="button" id="page-next">Next page</button>
+      </nav>
+      <ul id="legend" class="legend type-legend"></ul>
     </header>
     <div id="year" class="year"></div>
+    <div id="week-board" class="board week-on-year"></div>
+    <div id="year-stack" class="stack"></div>
     <section id="aside" class="aside" hidden></section>
     <p class="colophon">Monday first. Three weeks to a row. 365 days from the plan start.</p>
   </main>

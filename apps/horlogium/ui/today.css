@@ -2,12 +2,12 @@
 
 :root {
   color-scheme: light;
-  --ink: #1c1612;
-  --paper: #f6f1e6;
-  --desk: #c9c0b2;
-  --line: rgba(28, 22, 18, 0.45);
-  --line-strong: #1c1612;
-  --muted: #6b5f52;
+  --ink: #000;
+  --paper: #fff;
+  --desk: #fff;
+  --line: #000;
+  --line-strong: #000;
+  --muted: #000;
 }
 
 html[data-mode="eink"] {

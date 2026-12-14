@@ -41,6 +41,10 @@ is ``window.HORLOGIUM_CONFIG.host`` in ``apps/horlogium/ui/config.js``
 * ``GET /api/horlogium/plan/<id>.json`` and ``.tsv`` — the same plan
   files. The year sheet uses these when ``/api/plan/`` has no such id.
 
+``core.plan_items`` is a stand-in for Peon #3's plan service. ``register``
+mounts it too: ``GET /api/plan/items`` and ``PATCH /api/plan/items/{id}``.
+Replace that module when the real service is wired. See its docstring.
+
 A handler returns a dict or a ``(status, payload)`` pair, or raises
 :class:`HTTPError` (the server's class when ``core.server``
 imports, otherwise the same shape defined here).
@@ -271,6 +275,10 @@ def register(router: Any) -> None:
     handlers = {"today": today, "oplog": post_oplog, "plan_file": plan_file}
     for method, pattern, name in ROUTES:
         router.add(method, pattern, handlers[name])
+    # Stand-in for Peon #3. See core.plan_items.
+    from core.plan_items import register as register_plan_items
+
+    register_plan_items(router)
 
 
 def today(request: Any) -> dict[str, Any]:

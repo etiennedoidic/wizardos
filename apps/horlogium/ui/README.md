@@ -1,11 +1,29 @@
-# Horlogium year view
+# Horlogium plan views
+
+There is no Task Wizard app. The year, week, and day views live here.
 
 `year.html` is one paper sheet for a whole plan year. Days run in a
 single grid, 21 columns wide (three weeks, Monday first), and continue
 from row to row. A sprint, or any other task that covers more than one
 day, is a bar. A row with `start` = `end` is a mark, including each
-occurrence of a recurring task. Categories have a colour on screen and
-a hatch pattern in eink.
+occurrence of a recurring task. `week.html` is the same plan as category
+lanes across seven days. `today.html` is one day (the Daily view);
+`day.html` redirects there and keeps the query string. Day, week, and
+year link to each other and keep `date`, `plan`, and `mode`.
+
+Item types are a small uppercase tag (PLAN, TASK, SPRINT, REPEAT, WAIT)
+and a border: thin, thick, double, dashed, or dotted. Category lanes
+are labeled with the category rank, then the name (`1 Shop`). A legend
+row counts the types. Done is a strike-through plus the word Done.
+Every item has a grip (`⠇`) and a Move to… control. Drag uses pointer
+events, so a finger works as well as a mouse. Space or Enter picks an
+item up, the arrow keys move it, Enter drops it, and Escape cancels.
+The same text is announced in the live region. `?mode=eink` pages with
+Previous page and Next page instead of scrolling.
+
+Print of the year sheet is one landscape page. The sheet is 262mm by
+188mm with a 5mm margin, which fits one Letter landscape page and one
+A4 landscape page.
 
 The WizardOS server serves this folder at `/apps/horlogium/ui/year.html`
 when `WOS_ROOT` is the repository. From this folder, on its own:
@@ -110,15 +128,36 @@ Those label rules are `format_day`, `format_span`, `format_month_label`,
 and `plan_last_day` in `core/horlogium.py`. `year.js` copies
 them. The Python tests check a span that crosses the year end.
 
-`?mode=eink` is black and white. `?mode=paper` forces colour. With no
-mode, the page follows `prefers-contrast: more` and `monochrome`. Print
-is one landscape page; the side list stays off that page.
+`?mode=eink` is black on white, with no shadows and no gray fills.
+`?mode=paper` is the same ink on a screen. With no mode, the page
+follows `prefers-contrast: more` and `monochrome`. Print is one
+landscape page; the side list and the lane board stay off that page.
+
+## Items
+
+Day, week, and year read `GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD`.
+A move, a reorder, a done mark, or undo sends `PATCH /api/plan/items/{id}`
+with any of `start`, `end`, `done`, and `rank`, then draws what the
+server returns. `core/plan_items.py` is a stand-in for Peon #3. It
+keeps the items in `$WOS_DATA/horlogium/items.json`. Replace that module
+when the real service is wired. The first GET does not write the file;
+the first PATCH copies the built plan into it.
+
+If that API is missing, not JSON, or a network error, the pages fall
+back to `fixtures/plan.json` and `fixtures/plan.tsv`, show Sample data,
+and keep edits in memory. The label says those edits are not saved.
+
+Over-full days are a plain-text note. The flagged item is the one that
+crosses the day's share of the 24 hour week, after ordering by the
+user's rank, then goal rank, then category rank.
 
 ## Today
 
-`today.html` is the list for one day, meant for a phone. It renders
-`GET /api/today` and nothing else: hours, recurring sessions, and wait
-rows (shown as `Waiting`). The line under the date is the promise,
+`today.html` is the daily view, meant for a phone and for e-ink. When
+the items API answers, the day is category lanes and writes go through
+PATCH. When that API is missing and `GET /api/today` answers, the page
+still renders that list: hours, recurring sessions, and wait rows
+(shown as `Waiting`). The line under the date is the promise,
 `Do today's list and the year stays on track.`
 
 Checking a row `POST`s `/api/oplog`. The server appends one JSON line to

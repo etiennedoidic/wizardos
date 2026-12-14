@@ -12,6 +12,7 @@
   var FIXTURE_JSON = "fixtures/plan.json";
   var FIXTURE_TSV = "fixtures/plan.tsv";
   var SAMPLE_LABEL = "Sample data";
+  var UNSAVED_LABEL = "Sample data. Edits on this page are not saved.";
 
   function api(path) {
     var host = "";
@@ -83,13 +84,58 @@
     });
   }
 
+  function query(params) {
+    var parts = [];
+    Object.keys(params).forEach(function (key) {
+      if (params[key] == null || params[key] === "") return;
+      parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(params[key]));
+    });
+    return parts.length ? "?" + parts.join("&") : "";
+  }
+
+  /* GET /api/plan/items and PATCH /api/plan/items/{id}. A 404, a network
+     failure, or a non-JSON body is "fallback": the page uses the fixtures
+     and keeps edits in memory. */
+  function getItems(from, to, plan) {
+    var url = api("/api/plan/items" + query({ from: from, to: to, plan: plan || "" }));
+    return read(url, "json").then(function (result) {
+      if (!result || result.state !== "ok") return result || { state: "fallback" };
+      try {
+        var body = JSON.parse(result.text);
+      } catch (err) {
+        return { state: "fallback" };
+      }
+      if (!body || !Array.isArray(body.items)) return { state: "fallback" };
+      return { state: "ok", body: body };
+    });
+  }
+
+  function patchItem(id, fields, plan) {
+    var url = api("/api/plan/items/" + encodeURIComponent(id) + query({ plan: plan || "" }));
+    return read(url, "json", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields)
+    }).then(function (result) {
+      if (!result || result.state !== "ok") return result || { state: "fallback" };
+      try {
+        return { state: "ok", item: JSON.parse(result.text) };
+      } catch (err) {
+        return { state: "fallback" };
+      }
+    });
+  }
+
   global.HorlogiumLoad = {
     FIXTURE_JSON: FIXTURE_JSON,
     FIXTURE_TSV: FIXTURE_TSV,
     SAMPLE_LABEL: SAMPLE_LABEL,
+    UNSAVED_LABEL: UNSAVED_LABEL,
     api: api,
     decide: decide,
     read: read,
-    loadFixture: loadFixture
+    loadFixture: loadFixture,
+    getItems: getItems,
+    patchItem: patchItem
   };
 })(window);

@@ -36,10 +36,19 @@ If the unix user already exists (a renter with SSH, or you re-running):
 
 ## Horlogium
 
-The year sheet and the today list are `apps/horlogium/ui/`. Today is a
-service in `core.horlogium`: `GET /api/today` and an append-only
-oplog at `$WOS_DATA/horlogium/oplog.jsonl`. The page only renders what
-that API returns. See `apps/horlogium/ui/README.md`.
+The year sheet, the week lanes, and the daily list are
+`apps/horlogium/ui/`. There is no separate Task Wizard app; these views
+are Horlogium. Today stays at `today.html` (`day.html` redirects there).
+`GET /api/today` and the append-only oplog at
+`$WOS_DATA/horlogium/oplog.jsonl` still serve the daily checklist.
+
+Moving, reordering, and crossing off a plan item uses
+`GET /api/plan/items` and `PATCH /api/plan/items/{id}`.
+`core/plan_items.py` is a stand-in for Peon #3: it stores items in
+`$WOS_DATA/horlogium/items.json` and should be replaced when the real
+service is wired. If that API is missing, the pages use
+`fixtures/plan.json` and say the edits are not saved. See
+`apps/horlogium/ui/README.md`.
 
 ## Hosting without WizardOS
 

@@ -209,6 +209,82 @@
     });
   }
 
+  var itemSession = null;
+  var lanePage = 0;
+
+  function paintLanes() {
+    var day = HorlogiumPlan.iso(HorlogiumPlan.selectedDate());
+    document.getElementById("lanes").hidden = false;
+    listEl.hidden = true;
+    HorlogiumBoard.renderLegend(document.getElementById("legend"), itemSession.items);
+    var rows = pageSize();
+    var info = HorlogiumBoard.renderLanes(document.getElementById("lanes"), {
+      items: itemSession.items,
+      days: [day],
+      conflicts: itemSession.conflicts,
+      selected: day,
+      page: lanePage,
+      pageSize: rows
+    });
+    lanePage = info.page;
+    var label = document.getElementById("page-label");
+    if (label) label.textContent = "Page " + (info.page + 1) + " of " + info.pages;
+    var prev = document.getElementById("page-prev");
+    var next = document.getElementById("page-next");
+    if (prev) prev.disabled = info.page <= 0;
+    if (next) next.disabled = info.page >= info.pages - 1;
+    whenEl.textContent = HorlogiumPlan.formatWhen(HorlogiumPlan.parseIso(day));
+    document.title = "Horlogium — " + whenEl.textContent;
+    statusEl.classList.remove("is-error");
+    statusEl.textContent = itemSession.items.length
+      ? String(itemSession.items.length) + (itemSession.items.length === 1 ? " row" : " rows")
+      : "Nothing on this day.";
+    showSample(!!itemSession.sample);
+    if (itemSession.sample) {
+      var sample = document.getElementById("sample");
+      if (sample) sample.textContent = HorlogiumLoad.UNSAVED_LABEL + " Checks on this page are not saved.";
+    }
+    if (window.HorlogiumEdit) HorlogiumEdit.syncUndo(document.getElementById("undo"), itemSession);
+    var dayLink = document.getElementById("day-link");
+    var weekLink = document.getElementById("week-link");
+    if (dayLink) dayLink.href = HorlogiumPlan.pageHref("today.html", day);
+    if (weekLink) weekLink.href = HorlogiumPlan.pageHref("week.html", day);
+    yearLink.href = HorlogiumPlan.pageHref("year.html", day);
+  }
+
+  function pageSize() {
+    if (document.documentElement.getAttribute("data-mode") !== "eink") return 0;
+    var count = Math.floor((window.innerHeight - 460) / 240);
+    return count < 1 ? 1 : count;
+  }
+
+  function loadItems() {
+    var day = HorlogiumPlan.iso(HorlogiumPlan.selectedDate());
+    return HorlogiumPlan.loadRange(HorlogiumPlan.planId(), day, day).then(function (next) {
+      if (next.sample) {
+        return load().then(function () {
+          if (!view || view.sample) {
+            itemSession = next;
+            if (!view) view = { sample: true, plan: next.plan, date: day };
+            paintLanes();
+          }
+        });
+      }
+      itemSession = next;
+      view = { sample: false, plan: next.plan, date: day, previous: HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(day), -1)), next: HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(day), 1)) };
+      paintLanes();
+    }).catch(function () {
+      return load();
+    });
+  }
+
+  function commitItems(patches, asUndo) {
+    return HorlogiumPlan.commit(itemSession, patches, asUndo).then(function (next) {
+      itemSession = next;
+      paintLanes();
+    });
+  }
+
   function load() {
     var q = queryString();
     var url = HorlogiumLoad.api("/api/today" + (q ? "?" + q : ""));
@@ -243,6 +319,9 @@
       ? String(rows.length) + (rows.length === 1 ? " row" : " rows")
       : (body.empty || "Nothing on this day.");
     yearLink.href = yearHref(body.plan);
+    listEl.hidden = false;
+    var lanes = document.getElementById("lanes");
+    if (lanes) lanes.hidden = true;
     listEl.replaceChildren();
     rows.forEach(function (row) {
       listEl.appendChild(renderRow(row));
@@ -356,7 +435,8 @@
     params.set("date", view[which]);
     if (view.plan) params.set("plan", view.plan);
     history.replaceState(null, "", "?" + params.toString());
-    load();
+    if (window.HorlogiumPlan) loadItems();
+    else load();
   }
 
   function applyMode(mode, writeUrl) {
@@ -370,6 +450,7 @@
       history.replaceState(null, "", url);
     }
     if (view) yearLink.href = yearHref(view.plan);
+    if (itemSession) paintLanes();
   }
 
   prevButton.addEventListener("click", function () { shift("previous"); });
@@ -391,5 +472,32 @@
     if (mq.addEventListener) mq.addEventListener("change", onChange);
   }
 
-  load();
+  if (window.HorlogiumEdit && window.HorlogiumPlan) {
+    HorlogiumEdit.watch(document.querySelector("main"), {
+      item: function (id) {
+        var items = (itemSession && (itemSession.allItems || itemSession.items)) || [];
+        for (var i = 0; i < items.length; i += 1) if (items[i].id === id) return items[i];
+        return null;
+      },
+      itemsOn: function (date) {
+        var items = (itemSession && (itemSession.allItems || itemSession.items)) || [];
+        return items.filter(function (item) { return item.start <= date && item.end >= date; });
+      },
+      commit: commitItems,
+      undoPatches: function () {
+        if (!itemSession || !itemSession.undo) return null;
+        return itemSession.undo.map(function (patch) {
+          return { id: patch.id, fields: patch.fields, before: {} };
+        });
+      }
+    });
+  }
+
+  var pagePrev = document.getElementById("page-prev");
+  var pageNext = document.getElementById("page-next");
+  if (pagePrev) pagePrev.addEventListener("click", function () { lanePage -= 1; if (itemSession) paintLanes(); });
+  if (pageNext) pageNext.addEventListener("click", function () { lanePage += 1; if (itemSession) paintLanes(); });
+
+  if (window.HorlogiumPlan) loadItems();
+  else load();
 })();

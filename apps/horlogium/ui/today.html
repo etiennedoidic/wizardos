@@ -15,26 +15,42 @@
     })();
   </script>
   <link rel="stylesheet" href="today.css">
+  <link rel="stylesheet" href="board.css">
   <script src="config.js" defer></script>
   <script src="load.js" defer></script>
+  <script src="plan.js" defer></script>
+  <script src="edit.js" defer></script>
+  <script src="board.js" defer></script>
 </head>
 <body>
   <main class="sheet">
     <header class="mast">
       <p class="kicker">Horlogium</p>
-      <h1>Today</h1>
+      <h1>Daily</h1>
       <p id="when" class="when"></p>
       <p id="promise" class="promise">Do today's list and the year stays on track.</p>
       <p id="sample" class="sample" hidden>Sample data. Checks on this page are not saved.</p>
+      <p id="live" class="live" role="status" aria-live="polite"></p>
+      <p id="hint" class="hint">Space or Enter picks up the grip. Arrow keys move. Enter drops. Escape cancels.</p>
       <p id="status" class="status" role="status">Loading today’s list…</p>
       <nav class="tools" aria-label="Horlogium">
+        <a id="day-link" href="today.html">Day</a>
+        <a id="week-link" href="week.html">Week</a>
         <a id="year-link" href="year.html">Year</a>
         <button type="button" id="prev-day">Previous</button>
         <button type="button" id="next-day">Next</button>
+        <button type="button" id="undo" disabled>Undo</button>
         <button type="button" id="mode-toggle" aria-pressed="false">Eink</button>
       </nav>
+      <nav class="pager" aria-label="Pages">
+        <button type="button" id="page-prev">Previous page</button>
+        <span id="page-label">Page 1</span>
+        <button type="button" id="page-next">Next page</button>
+      </nav>
+      <ul id="legend" class="type-legend"></ul>
     </header>
-    <ol id="list" class="tasks"></ol>
+    <div id="lanes" class="board"></div>
+    <ol id="list" class="tasks" hidden></ol>
   </main>
   <noscript>
     <p class="noscript">Horlogium needs JavaScript to load today’s list.</p>
