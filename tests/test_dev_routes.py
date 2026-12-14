@@ -210,6 +210,17 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(patched["conflicts"])
         self.assertTrue(all(isinstance(reason, str) and reason for reason in patched["conflicts"]))
         self.assertTrue(any("predecessor" in reason for reason in patched["conflicts"]))
+        self.assertEqual(patched["item"]["category_rank"], 1)
+        self.assertEqual(patched["item"]["goal_rank"], 1)
+        self.assertEqual(patched["item"]["depends_on"], fold["depends_on"])
+        self.assertEqual(wash["category_rank"], 1)
+        self.assertEqual(wash["goal_rank"], 1)
+        self.assertEqual(wash["depends_on"], [])
+        self.assertEqual(fold["depends_on"], [wash["task_id"]])
+        listed_fold = next(item for item in page["items"] if item["id"] == fold["id"])
+        self.assertEqual(listed_fold["depends_on"], fold["depends_on"])
+        self.assertEqual(listed_fold["category_rank"], 1)
+        self.assertEqual(listed_fold["goal_rank"], 1)
         stale, _type, error = _invoke(
             self.router,
             "PATCH",
@@ -228,6 +239,117 @@ class RouteTests(unittest.TestCase):
         current = next(item for item in page["items"] if item["id"] == fold["id"])
         self.assertFalse(current["done"])
         self.assertEqual(current["start"], wash["start"])
+
+    def test_ranks_and_depends_on_cross_category_and_plan_later(self) -> None:
+        status, _type, saved = _invoke(
+            self.router,
+            "PUT",
+            "/api/intake/studio",
+            self.config,
+            {
+                "intake_date": "2026-06-01",
+                "horizon_end": "2026-06-28",
+                "hours_per_week": 40,
+                "categories": [
+                    {
+                        "name": "Personal",
+                        "rank": 1,
+                        "lists": [
+                            {
+                                "id": 1,
+                                "name": "Chores",
+                                "rank": 2,
+                                "tasks": [
+                                    {
+                                        "key": "wash",
+                                        "title": "Wash the demo towels",
+                                        "type": "work",
+                                        "est_minutes": 60,
+                                        "est_source": "fixture",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Studio",
+                        "rank": 2,
+                        "lists": [
+                            {
+                                "id": 2,
+                                "name": "Boards",
+                                "rank": 1,
+                                "tasks": [
+                                    {
+                                        "key": "board",
+                                        "title": "Mood board",
+                                        "type": "work",
+                                        "est_minutes": 60,
+                                        "est_source": "fixture",
+                                        "plan_later": True,
+                                        "depends_on": ["wash"],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        wash = next(task for task in saved["tasks"] if task["title"] == "Wash the demo towels")
+        board = next(task for task in saved["tasks"] if task["title"] == "Mood board")
+        status, _type, generated = _invoke(
+            self.router,
+            "POST",
+            "/api/plan/generate",
+            self.config,
+            {"intake_id": "studio"},
+        )
+        self.assertEqual(status, 200, generated)
+        wash_items = [item for item in generated["items"] if item["task_id"] == wash["id"]]
+        board_items = [item for item in generated["items"] if item["task_id"] == board["id"]]
+        later_items = [item for item in generated["items"] if item["title"] == "Plan later"]
+        self.assertTrue(wash_items)
+        self.assertTrue(board_items)
+        self.assertTrue(later_items)
+        self.assertTrue(all(item["category_rank"] == 1 and item["goal_rank"] == 2 for item in wash_items))
+        self.assertTrue(all(item["depends_on"] == [] for item in wash_items))
+        self.assertTrue(all(item["category_rank"] == 2 and item["goal_rank"] == 1 for item in board_items))
+        self.assertTrue(all(item["category_rank"] == 2 and item["goal_rank"] == 1 for item in later_items))
+        later_ids = {item["task_id"] for item in later_items}
+        self.assertEqual(len(later_ids), 1)
+        placeholder_id = later_ids.pop()
+        self.assertTrue(all(item["depends_on"] == [wash["id"]] for item in later_items))
+        self.assertTrue(all(item["depends_on"] == [wash["id"], placeholder_id] for item in board_items))
+        listed, _type, page = _invoke(
+            self.router,
+            "GET",
+            "/api/plan/items?from=2026-06-01&to=2026-06-28&intake_id=studio",
+            self.config,
+        )
+        self.assertEqual(listed, 200)
+        listed_board = next(item for item in page["items"] if item["task_id"] == board["id"])
+        self.assertEqual(listed_board["depends_on"], [wash["id"], placeholder_id])
+        self.assertEqual(listed_board["category_rank"], 2)
+        self.assertEqual(listed_board["goal_rank"], 1)
+        status, _type, patched = _invoke(
+            self.router,
+            "PATCH",
+            f"/api/plan/items/{listed_board['id']}",
+            self.config,
+            {
+                "base_version": listed_board["version"],
+                "start": wash_items[0]["start"],
+                "end": wash_items[0]["end"],
+            },
+        )
+        self.assertEqual(status, 200, patched)
+        self.assertEqual(patched["item"]["depends_on"], [wash["id"], placeholder_id])
+        self.assertEqual(patched["item"]["category_rank"], 2)
+        self.assertEqual(patched["item"]["goal_rank"], 1)
+        self.assertTrue(patched["conflicts"])
+        self.assertTrue(any(str(wash["id"]) in reason for reason in patched["conflicts"]))
 
     def test_inbox_links_the_task_to_the_note(self) -> None:
         status, _type, created = _invoke(

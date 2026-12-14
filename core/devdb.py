@@ -1756,6 +1756,26 @@ def _ensure_list_record(
         )
 
 
+def _rank_int(value: object, field: str) -> int:
+    if type(value) is not int:
+        raise DevDBError(f"{field} must be an integer")
+    return value
+
+
+def _depends_ids(value: object) -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)) or not isinstance(value, list):
+        raise DevDBError("depends_on must be a list of task ids")
+    found: list[int] = []
+    for item in value:
+        if type(item) is not int:
+            raise DevDBError("depends_on must be a list of task ids")
+        if item not in found:
+            found.append(item)
+    return found
+
+
 def _plan_item(intake_id: str, item_id: int, raw: Mapping[str, Any], version: int = 1) -> dict[str, Any]:
     return {
         "id": item_id,
@@ -1775,6 +1795,9 @@ def _plan_item(intake_id: str, item_id: int, raw: Mapping[str, Any], version: in
         "list": raw.get("list") if isinstance(raw.get("list"), str) else "",
         "source_note": raw.get("source_note") if isinstance(raw.get("source_note"), str) else None,
         "refs": _string_list(raw.get("refs", []), "refs"),
+        "category_rank": _rank_int(raw.get("category_rank", 0), "category_rank"),
+        "goal_rank": _rank_int(raw.get("goal_rank", 0), "goal_rank"),
+        "depends_on": _depends_ids(raw.get("depends_on", [])),
         "by": _by(raw.get("by")),
     }
 

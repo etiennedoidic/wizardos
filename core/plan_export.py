@@ -18,7 +18,9 @@ JSON
 ----
 ``render_json`` is ``PlanResult.to_json()``: ``rows``, ``overload_weeks``,
 and ``unscheduled``. One JSON row per scheduled planner row. A recurring
-task has one row per occurrence.
+task has one row per occurrence. Each row also carries ``category_rank``
+(1 is the first category in the plan), ``goal_rank`` (1 is the first goal
+in that category), and ``depends_on`` (task ids, ``[]`` when none).
 
 TSV
 ---
@@ -304,7 +306,24 @@ def schedule_plan(
         if intake_date is None
         else intake_date
     )
-    payloads = [_task_payload(row) for row in tasks]
+    category_rank = {
+        row.id: index
+        for index, row in enumerate(
+            sorted(categories, key=lambda item: (item.sort_order, item.id)),
+            start=1,
+        )
+    }
+    goals_by_category: dict[int, list[Any]] = {}
+    for goal in goals:
+        goals_by_category.setdefault(goal.category_id, []).append(goal)
+    goal_list_rank: dict[int, int] = {}
+    for rows in goals_by_category.values():
+        for index, goal in enumerate(sorted(rows, key=lambda item: item.id), start=1):
+            goal_list_rank[goal.id] = index
+    payloads = [
+        _task_payload(row, category_rank=category_rank, goal_list_rank=goal_list_rank)
+        for row in tasks
+    ]
     result = plan(
         payloads,
         intake_date=intake,
@@ -391,7 +410,18 @@ def recur_to_rrule(text: str | None) -> str | None:
     return _rrule_body(rule)
 
 
-def _task_payload(task: Task) -> dict[str, Any]:
+def _task_payload(
+    task: Task,
+    *,
+    category_rank: Mapping[int, int] | None = None,
+    goal_list_rank: Mapping[int, int] | None = None,
+) -> dict[str, Any]:
+    cat_rank = 0
+    if category_rank is not None and task.category_id is not None:
+        cat_rank = category_rank.get(task.category_id, 0)
+    list_rank = 0
+    if goal_list_rank is not None and task.goal_id is not None:
+        list_rank = goal_list_rank.get(task.goal_id, 0)
     return {
         "id": task.id,
         "title": task.title,
@@ -414,6 +444,8 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "span_days": task.span_days,
         "wait_for": task.wait_for,
         "refs": list(task.refs),
+        "category_rank": cat_rank,
+        "list_rank": list_rank,
     }
 
 

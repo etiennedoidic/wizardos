@@ -212,7 +212,20 @@ class KitExportTests(unittest.TestCase):
         self.assertEqual(len(outline_rows), 5)
         self.assertEqual(outline_rows[0]["start"], "2026-01-05")
         self.assertEqual(outline_rows[-1]["end"], "2026-01-10")
-        self.assertTrue(all(row["hours"] == 1.5 and row["refs"] == [] for row in outline_rows))
+        self.assertTrue(
+            all(
+                row["hours"] == 1.5
+                and row["refs"] == []
+                and row["category_rank"] == 1
+                and row["goal_rank"] == 1
+                and row["depends_on"] == []
+                for row in outline_rows
+            )
+        )
+        review = next(row for row in payload["rows"] if row["title"] == "Monday review")
+        self.assertEqual(review["category_rank"], 2)
+        self.assertEqual(review["goal_rank"], 1)
+        self.assertEqual(review["depends_on"], [])
         blurb = next(row for row in payload["rows"] if row["task_id"] == 6)
         self.assertEqual(blurb["start"], "2026-01-14")
         self.assertEqual(blurb["end"], "2026-01-14")

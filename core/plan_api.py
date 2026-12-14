@@ -85,7 +85,8 @@ def generate_plan(
     start = intake.get("start") or intake.get("intake_date")
     if not start:
         raise DevDBError("start is required")
-    tasks = list(intake.get("tasks") or [])
+    tasks = [dict(task) for task in intake.get("tasks") or []]
+    _stamp_ranks(intake, tasks)
     try:
         result = plan(
             tasks,
@@ -117,6 +118,9 @@ def generate_plan(
                 "list": "" if task is None else (task.get("list") or ""),
                 "source_note": None if task is None else task.get("source_note"),
                 "refs": list(row.refs) if task is None else list(task.get("refs") or []),
+                "category_rank": int(row.category_rank),
+                "goal_rank": int(row.goal_rank),
+                "depends_on": list(row.depends_on),
             }
         )
     items = db.replace_plan_items(intake_id, payload)
@@ -201,6 +205,26 @@ def _handle_patch(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
         return error_body(exc)
 
 
+def _stamp_ranks(intake: dict[str, Any], tasks: list[dict[str, Any]]) -> None:
+    """Copy each category and goal rank onto the task the planner reads."""
+
+    category_rank: dict[int, int] = {}
+    goal_rank: dict[int, int] = {}
+    for category in intake.get("categories") or []:
+        if category.get("id") is not None and type(category.get("rank")) is int:
+            category_rank[int(category["id"])] = int(category["rank"])
+        for task_list in category.get("lists") or []:
+            if task_list.get("id") is not None and type(task_list.get("rank")) is int:
+                goal_rank[int(task_list["id"])] = int(task_list["rank"])
+    for task in tasks:
+        category_id = task.get("category_id")
+        goal_id = task.get("goal_id")
+        if goal_id is None:
+            goal_id = task.get("list_id")
+        task["category_rank"] = category_rank.get(int(category_id), 0) if category_id is not None else 0
+        task["list_rank"] = goal_rank.get(int(goal_id), 0) if goal_id is not None else 0
+
+
 def _goal_rank(intake: dict[str, Any]) -> list[int]:
     """List ids, best first: category rank, then list rank, then list id."""
 
@@ -231,9 +255,13 @@ def _dependency_conflicts(db: DevDB, item: dict[str, Any]) -> list[str]:
     except (TypeError, ValueError):
         return reasons + ["plan item is not linked to a task"]
     task = db.get_task(task_id)
-    if task is None:
-        return reasons
-    for raw_dep in task.get("depends_on") or []:
+    if isinstance(item.get("depends_on"), list):
+        raw_deps = item["depends_on"]
+    elif task is None:
+        raw_deps = []
+    else:
+        raw_deps = task.get("depends_on") or []
+    for raw_dep in raw_deps:
         try:
             dep_id = int(raw_dep)
         except (TypeError, ValueError):

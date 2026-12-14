@@ -9,7 +9,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 1,
@@ -20,7 +23,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 3,
@@ -31,7 +37,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 1,
@@ -42,7 +51,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 3,
@@ -53,7 +65,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 1,
@@ -64,7 +79,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 3,
@@ -75,7 +93,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 1,
@@ -86,7 +107,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 3,
@@ -97,7 +121,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 1,
@@ -108,7 +135,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 3,
@@ -119,7 +149,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 2,
@@ -130,7 +163,10 @@
       "hours": 24.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -141,7 +177,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -152,7 +191,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 6,
@@ -163,7 +205,10 @@
       "hours": 3.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -174,7 +219,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -185,7 +233,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -196,7 +247,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 5,
@@ -207,7 +261,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -218,7 +275,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -229,7 +289,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -240,7 +303,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -251,7 +317,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -262,7 +331,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -273,7 +345,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 4,
@@ -284,7 +359,10 @@
       "hours": 1.0,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 7,
@@ -295,7 +373,10 @@
       "hours": 0.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     },
     {
       "task_id": 5,
@@ -306,7 +387,10 @@
       "hours": 1.5,
       "notes": "",
       "wait": false,
-      "refs": []
+      "refs": [],
+      "category_rank": 2,
+      "goal_rank": 1,
+      "depends_on": []
     }
   ],
   "overload_weeks": [],

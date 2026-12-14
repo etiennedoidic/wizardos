@@ -960,7 +960,20 @@ class DeterminismTests(unittest.TestCase):
         )
         self.assertEqual(
             list(parsed["rows"][0]),
-            ["task_id", "title", "type", "start", "end", "hours", "notes", "wait", "refs"],
+            [
+                "task_id",
+                "title",
+                "type",
+                "start",
+                "end",
+                "hours",
+                "notes",
+                "wait",
+                "refs",
+                "category_rank",
+                "goal_rank",
+                "depends_on",
+            ],
         )
 
 

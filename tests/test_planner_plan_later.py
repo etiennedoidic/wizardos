@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
@@ -233,6 +234,22 @@ class ExportTests(unittest.TestCase):
         self.assertIn('"title": "Plan later"', payload)
         self.assertEqual(payload.count('"title": "Plan later"'), 10)
         self.assertIn('"type": "planning"', payload)
+        exported = json.loads(payload)
+        later_rows = [row for row in exported["rows"] if row["title"] == "Plan later"]
+        board_rows = [row for row in exported["rows"] if row["task_id"] == moodboard.id]
+        self.assertTrue(later_rows)
+        self.assertTrue(all(row["category_rank"] == 1 and row["goal_rank"] == 1 for row in later_rows))
+        self.assertTrue(all(row["depends_on"] == [] for row in later_rows))
+        placeholder_ids = {row["task_id"] for row in later_rows}
+        self.assertTrue(
+            all(
+                row["category_rank"] == 1
+                and row["goal_rank"] == 1
+                and set(row["depends_on"]) <= placeholder_ids
+                and row["depends_on"]
+                for row in board_rows
+            )
+        )
 
         text = render_tsv(scheduled).decode("utf-8")
         later_lines = [
@@ -274,6 +291,72 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(calendar.count("SUMMARY:Plan later"), 2)
         self.assertIn("est_source: default", calendar)
         self.assertNotIn("SUMMARY:Plan later\r\nTRANSP:TRANSPARENT", calendar)
+
+    def test_json_export_cross_category_depends_on_and_plan_later(self) -> None:
+        store = Store.open(":memory:")
+        self.addCleanup(store.close)
+        home = store.create_category("Home", plan="ranks", sort_order=0)
+        studio = store.create_category("Studio", plan="ranks", sort_order=1)
+        chores = store.create_goal(home.id, "Chores")
+        boards = store.create_goal(studio.id, "Boards")
+        wash = store.create_task(
+            "Wash",
+            "work",
+            goal_id=chores.id,
+            est_minutes=60,
+            est_source="fixture",
+        )
+        board = store.create_task(
+            "Mood board",
+            "work",
+            goal_id=boards.id,
+            est_minutes=60,
+            est_source="fixture",
+            plan_later=True,
+            depends_on=[wash.id],
+        )
+        scheduled = schedule_plan(
+            store,
+            "ranks",
+            intake_date="2026-06-01",
+            horizon_end="2026-06-28",
+            hours_per_week=40,
+        )
+        assert scheduled is not None
+        payload = json.loads(render_json(scheduled))
+        wash_rows = [row for row in payload["rows"] if row["task_id"] == wash.id]
+        board_rows = [row for row in payload["rows"] if row["task_id"] == board.id]
+        later_rows = [row for row in payload["rows"] if row["title"] == "Plan later"]
+        self.assertTrue(wash_rows)
+        self.assertTrue(board_rows)
+        self.assertTrue(later_rows)
+        self.assertTrue(
+            all(
+                row["category_rank"] == 1
+                and row["goal_rank"] == 1
+                and row["depends_on"] == []
+                for row in wash_rows
+            )
+        )
+        self.assertTrue(
+            all(
+                row["category_rank"] == 2
+                and row["goal_rank"] == 1
+                and row["depends_on"] == [wash.id]
+                for row in later_rows
+            )
+        )
+        placeholder_ids = {row["task_id"] for row in later_rows}
+        self.assertEqual(len(placeholder_ids), 1)
+        placeholder_id = placeholder_ids.pop()
+        self.assertTrue(
+            all(
+                row["category_rank"] == 2
+                and row["goal_rank"] == 1
+                and row["depends_on"] == [wash.id, placeholder_id]
+                for row in board_rows
+            )
+        )
 
 
 class PlanningSpanTests(unittest.TestCase):

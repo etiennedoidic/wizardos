@@ -231,6 +231,9 @@ plan item per scheduled row.
       "list": "Demo upkeep",
       "source_note": null,
       "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": [],
       "by": "human"
     }
   ],
@@ -238,6 +241,15 @@ plan item per scheduled row.
   "overload_weeks": []
 }
 ```
+
+Every plan item, including each object in `items`, in
+`GET /api/plan/items`, and in the `item` of a PATCH response, carries:
+
+* `category_rank` — the category's rank. `1` is first.
+* `goal_rank` — the goal's rank within that category. `1` is first.
+* `depends_on` — task ids that must finish first, or `[]`. A planning
+  placeholder lists the ids it inherits from the flagged step. The
+  flagged step's list includes its planning task's id.
 
 `GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD` returns items whose
 span overlaps that inclusive range:
@@ -247,6 +259,44 @@ span overlaps that inclusive range:
   "from": "2026-06-01",
   "to": "2026-06-28",
   "items": []
+}
+```
+
+`PATCH /api/plan/items/{id}` changes `start`, `end`, `done`, or `rank`.
+Send `base_version`. A stale `base_version` is HTTP 409 and does not
+write. After a successful write the response is HTTP 200. Dependency
+problems are not an error status. They come back as `conflicts`, a list
+of plain sentences. An empty list means the new span still respects
+`depends_on`. The edit is kept either way.
+
+```json
+{
+  "item": {
+    "id": 2,
+    "version": 2,
+    "intake_id": "year-2026",
+    "task_id": 4,
+    "title": "Fold the demo towels",
+    "type": "work",
+    "start": "2026-06-01",
+    "end": "2026-06-01",
+    "hours": 8,
+    "done": false,
+    "rank": 2,
+    "notes": "",
+    "wait": false,
+    "category": "Personal",
+    "list": "Chores",
+    "source_note": null,
+    "refs": [],
+    "category_rank": 1,
+    "goal_rank": 1,
+    "depends_on": [3],
+    "by": "human"
+  },
+  "conflicts": [
+    "starts 2026-06-01 before predecessor 3 ends 2026-06-01"
+  ]
 }
 ```
 

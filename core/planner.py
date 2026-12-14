@@ -288,6 +288,9 @@ class ScheduledRow:
     notes: str
     wait: bool = False
     refs: tuple[str, ...] = ()
+    category_rank: int = 0
+    goal_rank: int = 0
+    depends_on: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -300,6 +303,9 @@ class ScheduledRow:
             "notes": self.notes,
             "wait": self.wait,
             "refs": list(self.refs),
+            "category_rank": self.category_rank,
+            "goal_rank": self.goal_rank,
+            "depends_on": list(self.depends_on),
         }
 
 
@@ -391,6 +397,9 @@ class _Task:
     span_days: int | None = None
     wait_for: str | None = None
     refs: tuple[str, ...] = ()
+    category_rank: int = 0
+    list_rank: int = 0
+    shown_depends: tuple[int, ...] | None = None
 
 
 def plan(
@@ -1234,6 +1243,9 @@ class _Scheduler:
                 notes=notes,
                 wait=wait or task.kind == "wait",
                 refs=task.refs,
+                category_rank=task.category_rank,
+                goal_rank=task.list_rank,
+                depends_on=task.depends_on if task.shown_depends is None else task.shown_depends,
             )
         )
         previous = self.scheduled_end.get(task.id)
@@ -1500,6 +1512,8 @@ def _coerce_task(item: Any, index: int) -> _Task:
     span_days = _optional_int(read("span_days"), f"tasks[{index}].span_days")
     wait_for = _parse_wait_for(read("wait_for"), index)
     refs = _parse_refs(read("refs"), index)
+    category_rank = _optional_int(read("category_rank"), f"tasks[{index}].category_rank")
+    list_rank = _optional_int(read("list_rank"), f"tasks[{index}].list_rank")
     return _Task(
         id=task_id,
         title=title,
@@ -1523,6 +1537,8 @@ def _coerce_task(item: Any, index: int) -> _Task:
         span_days=span_days,
         wait_for=wait_for,
         refs=refs,
+        category_rank=0 if category_rank is None else category_rank,
+        list_rank=0 if list_rank is None else list_rank,
     )
 
 
@@ -1833,6 +1849,9 @@ def _expand_plan_later(tasks: list[_Task]) -> list[_Task]:
                 wait_for=task.wait_for,
                 wait_days=task.wait_days,
                 refs=task.refs,
+                category_rank=task.category_rank,
+                list_rank=task.list_rank,
+                shown_depends=task.depends_on,
             )
         )
         task.depends_on = task.depends_on + (placeholder_id,)
