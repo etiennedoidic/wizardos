@@ -77,6 +77,11 @@ def store_dumps(db: DevDB, payload: Mapping[str, Any]) -> dict[str, Any]:
         tasks = item.get("tasks") or []
         if tasks:
             _add_linked_tasks(db, intake_id, note["id"], tasks)
+        if item.get("task_id") is not None:
+            task_id = item.get("task_id")
+            if type(task_id) is not int:
+                raise DevDBError("task_id must be an integer")
+            db.link_ref(intake_id, task_id, note["id"])
         stored = db.get_note(note["id"])
         if stored is None:
             raise DevDBError("note disappeared during save")

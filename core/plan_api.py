@@ -116,6 +116,7 @@ def generate_plan(
                 "category": "" if task is None else (task.get("category") or ""),
                 "list": "" if task is None else (task.get("list") or ""),
                 "source_note": None if task is None else task.get("source_note"),
+                "refs": list(row.refs) if task is None else list(task.get("refs") or []),
             }
         )
     items = db.replace_plan_items(intake_id, payload)

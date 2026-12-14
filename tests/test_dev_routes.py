@@ -275,6 +275,83 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(chores["name"], "Chores")
         self.assertEqual(chores["tasks"][0]["source_note"], note["id"])
 
+    def test_a_scroll_links_to_a_planning_task(self) -> None:
+        status, _type, saved = _invoke(
+            self.router,
+            "PUT",
+            "/api/intake/studio",
+            self.config,
+            {
+                "intake_date": "2026-06-01",
+                "horizon_end": "2026-06-28",
+                "hours_per_week": 20,
+                "categories": [
+                    {
+                        "name": "Studio",
+                        "rank": 1,
+                        "lists": [
+                            {
+                                "name": "Boards",
+                                "tasks": [
+                                    {
+                                        "title": "Mood board",
+                                        "type": "planning",
+                                        "est_minutes": 90,
+                                        "refs": ["shelf-a"],
+                                        "session_hours": 1.5,
+                                        "span_days": 5,
+                                        "wait_for": "client picks a palette",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        task = next(item for item in saved["tasks"] if item["title"] == "Mood board")
+        self.assertEqual(task["session_hours"], 1.5)
+        self.assertEqual(task["span_days"], 5)
+        self.assertEqual(task["wait_for"], "client picks a palette")
+        posted, _type, created = _invoke(
+            self.router,
+            "POST",
+            "/api/grimoire/inbox",
+            self.config,
+            {
+                "intake_id": "studio",
+                "items": [
+                    {
+                        "id": "scroll-palette",
+                        "kind": "Dump",
+                        "text": "Palette note captured on day two.",
+                        "task_id": task["id"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(posted, 201, created)
+        self.assertEqual(created["notes"][0]["tasks"][0]["id"], task["id"])
+        self.assertIn("scroll-palette", created["notes"][0]["tasks"][0]["refs"])
+        status, _type, generated = _invoke(
+            self.router,
+            "POST",
+            "/api/plan/generate",
+            self.config,
+            {"intake_id": "studio"},
+        )
+        self.assertEqual(status, 200, generated)
+        planning = [item for item in generated["items"] if item["task_id"] == task["id"] and not item["wait"]]
+        gap = [item for item in generated["items"] if item["task_id"] == task["id"] and item["wait"]]
+        self.assertEqual(len(planning), 5)
+        self.assertTrue(all(item["hours"] == 1.5 for item in planning))
+        self.assertTrue(all(item["refs"] == ["shelf-a", "scroll-palette"] for item in planning))
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["notes"], "client picks a palette")
+        self.assertEqual(gap[0]["hours"], 0)
+        self.assertEqual(gap[0]["refs"], ["shelf-a", "scroll-palette"])
+
     def test_personal_chores_plan_later_wait_and_recur(self) -> None:
         document = {
             "intake_date": "2026-06-01",

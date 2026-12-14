@@ -63,7 +63,7 @@ or `<id>.ics`. The handler reads `request.config.store`.
 `.tsv` is one row per scheduled planner row. The header is fixed:
 
 ```
-id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	source_note	wait
+id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	source_note	wait	refs
 ```
 
 | Column | Meaning |
@@ -80,6 +80,7 @@ id	title	category	type	start	end	h_per_week	est_source	goal	depends_on	cost	sour
 | `cost` | Linked purchase total in minor units, or empty. Goal purchases when the task has a goal; otherwise category purchases with no goal. One currency is an integer. Mixed currencies are `amount CODE` pairs sorted by code. |
 | `source_note` | Stored note, or empty. |
 | `wait` | `true` or `false`. A wait occupies calendar days and adds no hours. |
+| `refs` | Comma-separated note ids linked to the task, or empty. |
 
 Tabs, newlines, and backslashes in a value are escaped (`\\`, `\n`, `\t`).
 

@@ -356,6 +356,37 @@ class DevDB:
         note = self._note_view(doc, next(item for item in doc["notes"] if item["id"] == note_id))
         return note
 
+    def link_ref(self, intake_id: str, task_id: int, note_id: str) -> dict[str, Any]:
+        """Append ``note_id`` to the task's refs and fill an empty source_note."""
+
+        if type(task_id) is not int:
+            raise DevDBError("task_id must be an integer")
+        _token(note_id, "id")
+
+        def op(current: dict[str, Any] | None) -> dict[str, Any]:
+            if current is None:
+                raise NotFoundError("intake not found")
+            task = next(
+                (item for item in current["tasks"] if int(item["id"]) == task_id),
+                None,
+            )
+            if task is None:
+                raise NotFoundError(f"task {task_id} not found")
+            refs = [str(item) for item in task.get("refs") or []]
+            if note_id not in refs:
+                refs.append(note_id)
+            task["refs"] = refs
+            if not task.get("source_note"):
+                task["source_note"] = note_id
+            current["version"] = int(current["version"]) + 1
+            current["updated"] = _now()
+            current["step"] = "intake"
+            return current
+
+        doc = self._mutate(intake_id, op, kind="intake")
+        task = next(item for item in doc["tasks"] if int(item["id"]) == task_id)
+        return task
+
     def get_note(self, note_id: str) -> dict[str, Any] | None:
         for doc in self._docs(None):
             for note in doc["notes"]:
@@ -572,8 +603,11 @@ class DevDB:
     def _note_view(self, doc: Mapping[str, Any], note: Mapping[str, Any]) -> dict[str, Any]:
         view = dict(note)
         view["intake_id"] = doc["id"]
+        note_id = note["id"]
         view["tasks"] = [
-            task for task in doc["tasks"] if task.get("source_note") == note["id"]
+            task
+            for task in doc["tasks"]
+            if task.get("source_note") == note_id or note_id in (task.get("refs") or [])
         ]
         return view
 
@@ -1563,6 +1597,9 @@ def _task_record(
         "kind": kind,
         "wait_days": _optional_positive(raw.get("wait_days"), "wait_days"),
         "plan_later": _flag(raw.get("plan_later", False), "plan_later"),
+        "session_hours": _optional_session_hours(raw.get("session_hours")),
+        "span_days": _optional_span_days(raw.get("span_days")),
+        "wait_for": _optional_text(raw.get("wait_for"), "wait_for"),
         "depends_on": list(depends_on),
         "wait_text": _optional_text(raw.get("wait_text"), "wait_text"),
         "goal_rank": _optional_positive(raw.get("goal_rank"), "goal_rank"),
@@ -1737,6 +1774,7 @@ def _plan_item(intake_id: str, item_id: int, raw: Mapping[str, Any], version: in
         "category": raw.get("category") if isinstance(raw.get("category"), str) else "",
         "list": raw.get("list") if isinstance(raw.get("list"), str) else "",
         "source_note": raw.get("source_note") if isinstance(raw.get("source_note"), str) else None,
+        "refs": _string_list(raw.get("refs", []), "refs"),
         "by": _by(raw.get("by")),
     }
 
@@ -1772,6 +1810,14 @@ def _task_markdown(doc: Mapping[str, Any], task: Mapping[str, Any], tasks: Seque
         lines.append(f"- wait_days: {task['wait_days']}")
     if task.get("plan_later"):
         lines.append("- plan_later: true")
+    if task.get("type") == "planning" or task.get("session_hours") is not None:
+        hours = task.get("session_hours")
+        lines.append(f"- session_hours: {1.5 if hours is None else hours}")
+    if task.get("type") == "planning" or task.get("span_days") is not None:
+        span = task.get("span_days")
+        lines.append(f"- span_days: {5 if span is None else span}")
+    if task.get("wait_for"):
+        lines.append(f"- wait_for: {task['wait_for']}")
     if task.get("goal_rank"):
         lines.append(f"- goal_rank: {task['goal_rank']}")
     if task.get("recur"):
@@ -1788,11 +1834,19 @@ def _task_markdown(doc: Mapping[str, Any], task: Mapping[str, Any], tasks: Seque
         lines.append("- refs: " + ", ".join(str(item) for item in task["refs"]))
     if task.get("source_note"):
         lines.append(f"- source_note: {task['source_note']}")
-        note = next((item for item in doc["notes"] if item["id"] == task["source_note"]), None)
-        if note is not None:
-            lines.extend(["", f"Source note `{note['id']}` ({note.get('by', 'human')}):", ""])
-            for paragraph in str(note["text"]).splitlines() or [""]:
-                lines.append(f"> {paragraph}")
+    quoted: list[str] = []
+    if isinstance(task.get("source_note"), str):
+        quoted.append(task["source_note"])
+    for ref in task.get("refs") or []:
+        if ref not in quoted:
+            quoted.append(ref)
+    for note_id in quoted:
+        note = next((item for item in doc["notes"] if item["id"] == note_id), None)
+        if note is None:
+            continue
+        lines.extend(["", f"Source note `{note['id']}` ({note.get('by', 'human')}):", ""])
+        for paragraph in str(note["text"]).splitlines() or [""]:
+            lines.append(f"> {paragraph}")
     lines.append("")
     for child in tasks:
         if child.get("parent_id") == task["id"]:
@@ -1936,6 +1990,24 @@ def _optional_text(value: object, field: str) -> str | None:
         raise DevDBError(f"{field} must be a string or null")
     text = value.strip()
     return text or None
+
+
+def _optional_session_hours(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DevDBError("session_hours must be a number")
+    if value <= 0:
+        raise DevDBError("session_hours must be positive")
+    return float(value)
+
+
+def _optional_span_days(value: object) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int:
+        raise DevDBError("span_days must be an integer")
+    return value
 
 
 def _positive_int(value: object, field: str) -> int:

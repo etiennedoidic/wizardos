@@ -27,9 +27,9 @@ planner row, in the planner's row order. Unscheduled tasks are omitted
 (they are in the JSON). The header is exactly::
 
     id, title, category, type, start, end, h_per_week, est_source,
-    goal, depends_on, cost, source_note, wait
+    goal, depends_on, cost, source_note, wait, refs
 
-separated by tab characters. ``wait`` is the last column. The earlier
+separated by tab characters. ``refs`` is the last column. The earlier
 columns stay in this order.
 
 ================  ============================================================
@@ -68,9 +68,10 @@ Column            Meaning
                   (leading ``-`` if negative). Mixed currencies are
                   ``amount CODE`` pairs, comma-separated, sorted by code.
 ``source_note``   Stored ``source_note``, or empty.
-``wait``          ``true`` when the row is a wait (``kind`` ``wait``),
-                  otherwise ``false``. A wait occupies calendar days and
-                  adds no hours.
+``wait``          ``true`` when the row is a wait (``kind`` ``wait``, or a
+                  planning task's ``wait_for`` gap), otherwise ``false``.
+                  A wait occupies calendar days and adds no hours.
+``refs``          Comma-separated note ids linked to the task, or empty.
 ================  ============================================================
 
 Tabs, newlines, and backslashes inside a value are escaped so a row stays
@@ -208,6 +209,7 @@ TSV_COLUMNS: tuple[str, ...] = (
     "cost",
     "source_note",
     "wait",
+    "refs",
 )
 _TSV_HEADER = "\t".join(TSV_COLUMNS)
 
@@ -235,6 +237,7 @@ class TaskMeta:
     depends_on: tuple[int, ...]
     cost: str
     uses_recur_rule: bool = False
+    refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +352,7 @@ def render_tsv(scheduled: ScheduledPlan) -> bytes:
             meta.cost,
             meta.source_note,
             "true" if row.wait else "false",
+            ",".join(meta.refs),
         )
         lines.append("\t".join(_escape_tsv(value) for value in values))
     return ("\n".join(lines) + "\n").encode("utf-8")
@@ -406,6 +410,10 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "wait_text": task.wait_text,
         "goal_rank": task.goal_rank,
         "plan_later": task.plan_later,
+        "session_hours": task.session_hours,
+        "span_days": task.span_days,
+        "wait_for": task.wait_for,
+        "refs": list(task.refs),
     }
 
 
@@ -436,6 +444,7 @@ def _task_meta(
         depends_on=_depends_on(task, by_id),
         cost=_cost(task, purchases),
         uses_recur_rule=bool(task.recur_rule),
+        refs=tuple(task.refs),
     )
 
 
@@ -463,6 +472,7 @@ def _with_plan_later(
             depends_on=tuple(sorted(set(step.depends_on) | {placeholder_id})),
             cost=step.cost,
             uses_recur_rule=step.uses_recur_rule,
+            refs=step.refs,
         )
         merged[placeholder_id] = TaskMeta(
             id=placeholder_id,
@@ -471,10 +481,11 @@ def _with_plan_later(
             category=step.category,
             goal=step.goal,
             est_source=PLAN_LATER_SOURCE,
-            source_note="",
+            source_note=step.source_note,
             recur=None,
             depends_on=(),
             cost="",
+            refs=step.refs,
         )
     return merged
 
@@ -588,19 +599,23 @@ class _Event:
     notes: str
     occurrences: tuple[date, ...]
     wait: bool = False
+    uid_suffix: str = ""
 
 
 def _events(scheduled: ScheduledPlan) -> list[_Event]:
-    grouped: dict[int, list[Any]] = {}
+    grouped: dict[tuple[int, bool], list[Any]] = {}
     for row in scheduled.result.rows:
-        grouped.setdefault(row.task_id, []).append(row)
+        grouped.setdefault((row.task_id, bool(row.wait)), []).append(row)
+    waiting_ids = {task_id for task_id, waiting in grouped if waiting}
+    working_ids = {task_id for task_id, waiting in grouped if not waiting}
+    mixed = waiting_ids & working_ids
     events: list[_Event] = []
-    for task_id, rows in grouped.items():
+    for (task_id, waiting), rows in grouped.items():
         meta = scheduled.tasks[task_id]
         occurrences = tuple(date.fromisoformat(row.start) for row in rows)
         notes = next((row.notes for row in rows if row.notes), "")
-        waiting = any(row.wait for row in rows)
-        if meta.type == "recurring":
+        suffix = "-wait" if waiting and task_id in mixed else ""
+        if meta.type == "recurring" and not waiting:
             events.append(
                 _Event(
                     task_id=task_id,
@@ -609,7 +624,8 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                     hours=rows[0].hours,
                     notes=notes,
                     occurrences=occurrences,
-                    wait=waiting,
+                    wait=False,
+                    uid_suffix=suffix,
                 )
             )
         else:
@@ -622,9 +638,10 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                     notes=notes,
                     occurrences=(),
                     wait=waiting,
+                    uid_suffix=suffix,
                 )
             )
-    events.sort(key=lambda item: (item.start, item.task_id))
+    events.sort(key=lambda item: (item.start, item.task_id, item.wait))
     return events
 
 
@@ -633,7 +650,7 @@ def _event_lines(scheduled: ScheduledPlan, event: _Event, stamp: str) -> list[st
     summary = "Waiting" if event.wait else meta.title
     lines = [
         "BEGIN:VEVENT",
-        f"UID:{_uid(scheduled.plan_id, event.task_id)}",
+        f"UID:{_uid(scheduled.plan_id, event.task_id, suffix=event.uid_suffix)}",
         f"DTSTAMP:{stamp}",
         f"DTSTART;VALUE=DATE:{_ics_date(event.start)}",
         f"DTEND;VALUE=DATE:{_ics_date(event.end + timedelta(days=1))}",
@@ -687,14 +704,16 @@ def _description(meta: TaskMeta, event: _Event) -> str:
         parts.append(f"notes: {event.notes}")
     if meta.source_note:
         parts.append(f"source_note: {meta.source_note}")
+    if meta.refs:
+        parts.append("refs: " + ",".join(meta.refs))
     return " | ".join(parts)
 
 
-def _uid(plan_id: str, task_id: int) -> str:
+def _uid(plan_id: str, task_id: int, suffix: str = "") -> str:
     token = _UID_SAFE.sub("-", plan_id).strip("-")
     if not token:
         token = "plan"
-    return f"{token}-task-{task_id}@wizardos"
+    return f"{token}-task-{task_id}{suffix}@wizardos"
 
 
 def _ics_date(value: date) -> str:

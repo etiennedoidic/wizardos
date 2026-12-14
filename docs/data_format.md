@@ -141,11 +141,14 @@ A task record:
 | `cost_items` | Line items `{label, amount, currency}`. |
 | `kind` | `wait` or null. |
 | `wait_days`, `wait_text`, `plan_later` | Wait and "plan later" fields the planner reads. |
+| `session_hours` | Hours of one planning session. Default `1.5` when omitted. |
+| `span_days` | Working days in a planning span. Default `5`. Values outside `3`–`7` are clamped, and the plan row notes the clamp. |
+| `wait_for` | Optional text. When set, a zero-capacity wait sits before the last planning session. `wait_days` is that gap (default `2`). The note on the wait row is this text. |
 | `depends_on` | Task ids that must finish first. |
 | `recur` | Recurrence text. Input `recur_text` is stored as `recur`. |
 | `recur_rule` | The recurrence object from `docs/recur_rule.md`. |
 | `goal_rank` | Rank inside the category. |
-| `refs`, `source_note`, `notes` | References and the Dump note id this task came from. |
+| `refs`, `source_note`, `notes` | Note ids linked to this task, and free text. A planning task collects scrolls this way. |
 
 Input aliases, stored once:
 
@@ -160,6 +163,28 @@ Input aliases, stored once:
 
 Tasks sent on the category itself (not under a goal) stay on
 `categories[].tasks` and in the flat `tasks` list with no `goal_id`.
+
+## Planning spans and scrolls
+
+A task with `type` `planning`, and the placeholder created when
+`plan_later` is true, is multi-day work. The planner places one session
+of `session_hours` (default 1.5) on each of `span_days` working days
+(default 5, valid 3–7). A working day is a day that is not blocked and
+still has room for the whole session. An out-of-range `span_days` is
+clamped, and each session row reports `span_days N clamped to M`.
+
+When `wait_for` is set, the planner places all but the last session,
+then a zero-capacity wait of `wait_days` calendar days (default 2,
+including blocked dates), then the last session. The wait row's `notes`
+is the `wait_for` text, its `hours` are 0, and its `type` is `wait`.
+The flagged step depends on the planning task and starts the day after
+the last session.
+
+A scroll is a Dump note captured at any time and filed in the Grimoire.
+`POST /api/grimoire/inbox` accepts `task_id` on an item. That note id is
+appended to the task's `refs`. If the task has no `source_note`, it is
+set to the same id. Plan items for that task include `refs`. JSON rows,
+the TSV `refs` column, and the iCalendar description do too.
 
 ## Plan generate and plan items
 
@@ -205,6 +230,7 @@ plan item per scheduled row.
       "category": "Home",
       "list": "Demo upkeep",
       "source_note": null,
+      "refs": [],
       "by": "human"
     }
   ],

@@ -67,28 +67,34 @@ class OjaiTests(unittest.TestCase):
         result, _tasks = self._ojai()
         rows = _rows(result)
         later = _plan_later(result)
-        self.assertEqual(len(later), 2)
+        by_id: dict[int, list] = {}
         for row in later:
-            self.assertEqual(row.type, "planning")
-            self.assertEqual(row.hours, 24.0)
-            self.assertFalse(row.wait)
-            span = date.fromisoformat(row.end) - date.fromisoformat(row.start)
-            self.assertEqual(span.days, 2)
+            by_id.setdefault(row.task_id, []).append(row)
+        self.assertEqual(len(by_id), 2)
+        for sessions in by_id.values():
+            self.assertEqual(len(sessions), 5)
+            self.assertEqual(sessions[0].start, INTAKE)
+            self.assertEqual(sessions[-1].end, "2026-01-09")
+            for row in sessions:
+                self.assertEqual(row.type, "planning")
+                self.assertEqual(row.hours, 1.5)
+                self.assertFalse(row.wait)
+                self.assertEqual(row.start, row.end)
 
         moodboard = rows[3][0]
         imagery = rows[1][0]
         sketches = rows[2][0]
-        self.assertEqual(moodboard.start, _next_day(later[0].end))
-        self.assertTrue(any(_next_day(row.end) == moodboard.start for row in later))
-        self.assertTrue(any(_next_day(row.end) == imagery.start for row in later))
+        self.assertEqual(moodboard.start, "2026-01-10")
+        self.assertEqual(imagery.start, "2026-01-11")
+        # Sketches has no plan-later flag, so it uses the hours the 1.5h
+        # sessions leave open and starts on the intake day.
+        self.assertEqual(sketches.start, INTAKE)
         self.assertTrue(
-            all(_next_day(row.end) != sketches.start for row in later)
+            any(_next_day(sessions[-1].end) == moodboard.start for sessions in by_id.values())
         )
+        self.assertTrue(all(imagery.start >= _next_day(sessions[-1].end) for sessions in by_id.values()))
         self.assertLess(moodboard.start, imagery.start)
-        self.assertLess(imagery.start, sketches.start)
-        self.assertEqual(moodboard.start, "2026-01-08")
-        self.assertEqual(imagery.start, "2026-01-12")
-        self.assertEqual(sketches.start, "2026-01-13")
+        self.assertLess(sketches.start, moodboard.start)
         self.assertEqual(result.unscheduled, ())
         self.assertEqual(result.overload_weeks, ())
 
@@ -101,7 +107,9 @@ class OjaiTests(unittest.TestCase):
             ]
         )
         later = _plan_later(result)
-        self.assertEqual([row.title for row in later], ["Plan later"])
+        self.assertEqual(len(later), 5)
+        self.assertTrue(all(row.title == "Plan later" for row in later))
+        self.assertTrue(all(row.hours == 1.5 for row in later))
         titles = [row.title for row in result.rows]
         self.assertEqual(titles.count("sketches"), 1)
         self.assertEqual(titles.count("notes"), 1)
@@ -131,10 +139,11 @@ class OjaiTests(unittest.TestCase):
         self.assertEqual(rows[2][0].end, "2026-01-06")
         self.assertTrue(rows[2][0].wait)
         self.assertEqual(rows[2][0].hours, 0)
-        self.assertEqual(len(later), 1)
+        self.assertEqual(len(later), 5)
         self.assertEqual(later[0].start, "2026-01-07")
-        self.assertEqual(later[0].end, "2026-01-09")
-        self.assertEqual(rows[3][0].start, "2026-01-10")
+        self.assertEqual(later[-1].end, "2026-01-11")
+        self.assertTrue(all(row.hours == 1.5 for row in later))
+        self.assertEqual(rows[3][0].start, "2026-01-12")
         self.assertNotIn(1, rows)
 
     def test_explicit_predecessor_pushes_the_placeholder(self) -> None:
@@ -147,9 +156,10 @@ class OjaiTests(unittest.TestCase):
         rows = _rows(result)
         later = _plan_later(result)
         self.assertEqual(rows[1][0].start, INTAKE)
+        self.assertEqual(len(later), 5)
         self.assertEqual(later[0].start, "2026-01-06")
-        self.assertEqual(later[0].end, "2026-01-08")
-        self.assertEqual(rows[2][0].start, "2026-01-09")
+        self.assertEqual(later[-1].end, "2026-01-10")
+        self.assertEqual(rows[2][0].start, "2026-01-11")
 
     def test_recurring_sessions_follow_the_placeholder(self) -> None:
         result = _plan(
@@ -167,7 +177,8 @@ class OjaiTests(unittest.TestCase):
         )
         later = _plan_later(result)
         self.assertEqual(later[0].start, INTAKE)
-        self.assertEqual(later[0].end, "2026-01-07")
+        self.assertEqual(later[-1].end, "2026-01-09")
+        self.assertEqual(len(later), 5)
         sessions = [row.start for row in result.rows if row.task_id == 1]
         self.assertEqual(sessions, ["2026-01-12", "2026-01-19"])
 
@@ -220,7 +231,7 @@ class ExportTests(unittest.TestCase):
         assert scheduled is not None
         payload = render_json(scheduled).decode("utf-8")
         self.assertIn('"title": "Plan later"', payload)
-        self.assertEqual(payload.count('"title": "Plan later"'), 2)
+        self.assertEqual(payload.count('"title": "Plan later"'), 10)
         self.assertIn('"type": "planning"', payload)
 
         text = render_tsv(scheduled).decode("utf-8")
@@ -229,7 +240,7 @@ class ExportTests(unittest.TestCase):
             for line in text.splitlines()
             if line.split("\t")[1] == "Plan later"
         ]
-        self.assertEqual(len(later_lines), 2)
+        self.assertEqual(len(later_lines), 10)
         for columns in later_lines:
             self.assertEqual(columns[2], "Art")
             self.assertEqual(columns[3], "planning")
@@ -265,6 +276,77 @@ class ExportTests(unittest.TestCase):
         self.assertNotIn("SUMMARY:Plan later\r\nTRANSP:TRANSPARENT", calendar)
 
 
+class PlanningSpanTests(unittest.TestCase):
+    def test_wait_for_gap_sits_before_the_last_session(self) -> None:
+        result = _plan(
+            [
+                _task(
+                    id=1,
+                    title="imagery",
+                    plan_later=True,
+                    wait_for="client picks a palette",
+                    wait_days=3,
+                )
+            ],
+            blocked_dates=["2026-01-10"],
+        )
+        later = _plan_later(result)
+        sessions = [row for row in later if not row.wait]
+        gaps = [row for row in later if row.wait]
+        self.assertEqual(len(sessions), 5)
+        self.assertEqual([row.start for row in sessions[:4]], [
+            "2026-01-05",
+            "2026-01-06",
+            "2026-01-07",
+            "2026-01-08",
+        ])
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0].type, "wait")
+        self.assertEqual(gaps[0].hours, 0)
+        self.assertEqual(gaps[0].notes, "client picks a palette")
+        self.assertTrue(gaps[0].wait)
+        # Three calendar days, and the blocked day stays inside the gap.
+        self.assertEqual(gaps[0].start, "2026-01-09")
+        self.assertEqual(gaps[0].end, "2026-01-11")
+        self.assertEqual(sessions[-1].start, "2026-01-12")
+        work = next(row for row in result.rows if row.title == "imagery")
+        self.assertEqual(work.start, "2026-01-13")
+
+    def test_wait_for_defaults_to_two_days(self) -> None:
+        result = _plan(
+            [
+                _task(
+                    id=1,
+                    title="Outline",
+                    type="planning",
+                    wait_for="need the brief",
+                    est_minutes=60,
+                )
+            ]
+        )
+        sessions = [row for row in result.rows if row.type == "planning"]
+        gaps = [row for row in result.rows if row.wait]
+        self.assertEqual(len(sessions), 5)
+        self.assertEqual(gaps[0].start, "2026-01-09")
+        self.assertEqual(gaps[0].end, "2026-01-10")
+        self.assertEqual(gaps[0].notes, "need the brief")
+        self.assertEqual(sessions[-1].start, "2026-01-11")
+
+    def test_span_days_outside_3_to_7_is_clamped_and_reported(self) -> None:
+        high = _plan(
+            [_task(id=1, title="Outline", type="planning", span_days=10, est_minutes=60)]
+        )
+        high_rows = [row for row in high.rows if row.task_id == 1]
+        self.assertEqual(len(high_rows), 7)
+        self.assertTrue(all(row.notes == "span_days 10 clamped to 7" for row in high_rows))
+        low = _plan(
+            [_task(id=1, title="Outline", type="planning", span_days=1, est_minutes=60)]
+        )
+        low_rows = [row for row in low.rows if row.task_id == 1]
+        self.assertEqual(len(low_rows), 3)
+        self.assertEqual(low_rows[0].notes, "span_days 1 clamped to 3")
+
+
 class RankTests(unittest.TestCase):
     def test_rank_one_without_the_flag_stays_ahead(self) -> None:
         result = _plan(
@@ -276,8 +358,10 @@ class RankTests(unittest.TestCase):
         rows = _rows(result)
         later = _plan_later(result)
         self.assertEqual(rows[1][0].start, INTAKE)
+        self.assertEqual(len(later), 5)
         self.assertEqual(later[0].start, "2026-01-06")
-        self.assertEqual(rows[2][0].start, _next_day(later[0].end))
+        self.assertEqual(later[-1].end, "2026-01-10")
+        self.assertEqual(rows[2][0].start, _next_day(later[-1].end))
 
 
 if __name__ == "__main__":

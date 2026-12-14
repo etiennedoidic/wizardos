@@ -131,12 +131,17 @@ Plan later
 ----------
 ``plan_later`` true on a step inserts one placeholder planning task
 immediately before that step. A missing key or false does not. The
-placeholder is titled ``Plan later``, takes the planning default of 3
-days (24 hours), and records ``est_source`` ``default``. No other input
-is required. The step depends on that placeholder, so it starts the day
-after the placeholder ends. Other predecessors, including waits, still
-apply: the placeholder begins once those are done, and the step follows
-it. Rank inside the category is unchanged.
+placeholder is titled ``Plan later`` and records ``est_source``
+``default``. It is scheduled like any other planning task: one session
+of ``session_hours`` (default 1.5) on each of ``span_days`` working days
+(default 5, clamped to 3–7). A working day is any day that is not
+blocked and still has room for the whole session. When ``wait_for`` is
+set, a zero-capacity wait of ``wait_days`` calendar days (default 2)
+sits before the last session and carries ``wait_for`` as its note. The
+step depends on that placeholder, so it starts the day after the last
+session. Other predecessors, including waits, still apply: the
+placeholder begins once those are done, and the step follows the last
+session. Rank inside the category is unchanged.
 
 Priority
 --------
@@ -222,7 +227,11 @@ if _SPELL_PATH not in sys.path:
 from estimate_task_duration import HOURS_PER_DAY, estimate_task_duration  # noqa: E402
 
 DAILY_MINUTES = HOURS_PER_DAY * 60
-PLAN_LATER_DAYS = 3
+SESSION_HOURS_DEFAULT = 1.5
+SPAN_DAYS_DEFAULT = 5
+SPAN_DAYS_MIN = 3
+SPAN_DAYS_MAX = 7
+PLANNING_WAIT_DAYS = 2
 PLAN_LATER_TITLE = "Plan later"
 PLAN_LATER_SOURCE = "default"
 MAX_CONCURRENT_SPRINTS = 2
@@ -278,6 +287,7 @@ class ScheduledRow:
     hours: float
     notes: str
     wait: bool = False
+    refs: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -289,6 +299,7 @@ class ScheduledRow:
             "hours": self.hours,
             "notes": self.notes,
             "wait": self.wait,
+            "refs": list(self.refs),
         }
 
 
@@ -376,6 +387,10 @@ class _Task:
     task_rank: int | None = None
     plan_later: bool = False
     plan_later_for: int | None = None
+    session_hours: float | None = None
+    span_days: int | None = None
+    wait_for: str | None = None
+    refs: tuple[str, ...] = ()
 
 
 def plan(
@@ -714,13 +729,20 @@ class _Scheduler:
         for task in tasks:
             if task.id in self.scheduled_end:
                 continue
-            if task.est_minutes is None and self.plan_later_for.get(task.id) is None:
+            if (
+                task.type != "planning"
+                and task.est_minutes is None
+                and self.plan_later_for.get(task.id) is None
+            ):
                 self._skip(task, "no estimate")
                 continue
             earliest = self._open_after_plan_later(task, self.intake)
             if earliest is None:
                 continue
-            self._commit_flexible(task, earliest)
+            if task.type == "planning":
+                self._commit_planning(task, earliest)
+            else:
+                self._commit_flexible(task, earliest)
 
     def _commit_flexible(self, task: _Task, earliest: date) -> None:
         if task.id in self.scheduled_end:
@@ -736,6 +758,77 @@ class _Scheduler:
             self._add_demand(day, minutes)
         start, end, total = _span(chunks)
         self._add_row(task, start, end, total)
+
+    def _commit_planning(self, task: _Task, earliest: date) -> None:
+        """One session per working day, with an optional wait before the last."""
+
+        if task.id in self.scheduled_end:
+            return
+        hours = SESSION_HOURS_DEFAULT if task.session_hours is None else task.session_hours
+        minutes = _hours_to_minutes(hours, "session_hours")
+        if minutes <= 0 or minutes > DAILY_MINUTES:
+            self._skip(task, "session_hours out of range")
+            return
+        span = SPAN_DAYS_DEFAULT if task.span_days is None else task.span_days
+        clamp = ""
+        if span < SPAN_DAYS_MIN or span > SPAN_DAYS_MAX:
+            clamped = min(SPAN_DAYS_MAX, max(SPAN_DAYS_MIN, span))
+            clamp = f"span_days {span} clamped to {clamped}"
+            span = clamped
+        wait_for = (task.wait_for or "").strip()
+        lead = span - 1 if wait_for else span
+        first = self._planning_days(earliest, lead, minutes)
+        if first is None:
+            self._skip(task, "insufficient capacity before horizon")
+            return
+        last: list[date] = []
+        wait_start: date | None = None
+        wait_end: date | None = None
+        if wait_for:
+            wait_days = PLANNING_WAIT_DAYS if task.wait_days is None else task.wait_days
+            if wait_days < 1:
+                self._skip(task, "wait_days out of range")
+                return
+            wait_start = first[-1] + timedelta(days=1)
+            wait_end = wait_start + timedelta(days=wait_days - 1)
+            if wait_end > self.horizon:
+                self._skip(task, "no feasible window before horizon")
+                return
+            last = self._planning_days(wait_end + timedelta(days=1), 1, minutes) or []
+            if not last:
+                self._skip(task, "insufficient capacity before horizon")
+                return
+        for day in first:
+            self._add_demand(day, minutes)
+            self._add_row(task, day, day, minutes, note=clamp)
+        if wait_for and wait_start is not None and wait_end is not None:
+            self._add_row(
+                task,
+                wait_start,
+                wait_end,
+                0,
+                wait=True,
+                note=wait_for,
+                row_type="wait",
+            )
+            for day in last:
+                self._add_demand(day, minutes)
+                self._add_row(task, day, day, minutes, note=clamp)
+
+    def _planning_days(self, start: date, count: int, minutes: int) -> list[date] | None:
+        """The next ``count`` days that can hold one whole session."""
+
+        if count < 1:
+            return []
+        days: list[date] = []
+        cursor = start if start > self.intake else self.intake
+        while len(days) < count:
+            if cursor > self.horizon:
+                return None
+            if self._room(cursor) >= minutes:
+                days.append(cursor)
+            cursor += timedelta(days=1)
+        return days
 
     def _schedule_sprints(self, tasks: list[_Task]) -> None:
         for task in tasks:
@@ -1122,22 +1215,25 @@ class _Scheduler:
         *,
         wait: bool = False,
         note: str = "",
+        row_type: str | None = None,
     ) -> None:
-        notes = ""
+        parts: list[str] = []
         if task.deadline is not None and end > task.deadline:
-            notes = "missed deadline"
-        elif note:
-            notes = note
+            parts.append("missed deadline")
+        if note:
+            parts.append(note)
+        notes = "; ".join(parts)
         self.rows.append(
             ScheduledRow(
                 task_id=task.id,
                 title=task.title,
-                type=task.type,
+                type=row_type or task.type,
                 start=start.isoformat(),
                 end=end.isoformat(),
                 hours=_minutes_to_hours(minutes),
                 notes=notes,
                 wait=wait or task.kind == "wait",
+                refs=task.refs,
             )
         )
         previous = self.scheduled_end.get(task.id)
@@ -1243,7 +1339,10 @@ class _Scheduler:
         if earliest is None:
             return None
         if gate.id not in self.scheduled_end:
-            self._commit_flexible(gate, earliest)
+            if gate.type == "planning":
+                self._commit_planning(gate, earliest)
+            else:
+                self._commit_flexible(gate, earliest)
         if gate.id not in self.scheduled_end:
             if not any(row.task_id == task.id for row in self.unscheduled):
                 reason = next(
@@ -1397,6 +1496,10 @@ def _coerce_task(item: Any, index: int) -> _Task:
     wait_text = _parse_wait_text(read("wait_text"), index)
     task_rank = _parse_task_rank(read("goal_rank"), index)
     plan_later = _parse_plan_later(read("plan_later"), index)
+    session_hours = _parse_session_hours(read("session_hours"), index)
+    span_days = _optional_int(read("span_days"), f"tasks[{index}].span_days")
+    wait_for = _parse_wait_for(read("wait_for"), index)
+    refs = _parse_refs(read("refs"), index)
     return _Task(
         id=task_id,
         title=title,
@@ -1416,6 +1519,10 @@ def _coerce_task(item: Any, index: int) -> _Task:
         wait_text=wait_text,
         task_rank=task_rank,
         plan_later=plan_later,
+        session_hours=session_hours,
+        span_days=span_days,
+        wait_for=wait_for,
+        refs=refs,
     )
 
 
@@ -1711,7 +1818,7 @@ def _expand_plan_later(tasks: list[_Task]) -> list[_Task]:
                 type="planning",
                 goal_id=task.goal_id,
                 parent_id=None,
-                est_minutes=PLAN_LATER_DAYS * DAILY_MINUTES,
+                est_minutes=None,
                 est_source=PLAN_LATER_SOURCE,
                 sprint_days=None,
                 recur=None,
@@ -1721,6 +1828,11 @@ def _expand_plan_later(tasks: list[_Task]) -> list[_Task]:
                 task_rank=task.task_rank,
                 plan_later=False,
                 plan_later_for=task.id,
+                session_hours=task.session_hours,
+                span_days=task.span_days,
+                wait_for=task.wait_for,
+                wait_days=task.wait_days,
+                refs=task.refs,
             )
         )
         task.depends_on = task.depends_on + (placeholder_id,)
@@ -1901,6 +2013,41 @@ def _hours_to_minutes(hours: Any, label: str) -> int:
 
 def _minutes_to_hours(minutes: int) -> float:
     return float(minutes) / 60.0
+
+
+def _parse_session_hours(value: Any, index: int) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PlannerError(f"tasks[{index}].session_hours must be a number")
+    return float(value)
+
+
+def _parse_wait_for(value: Any, index: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PlannerError(f"tasks[{index}].wait_for must be a string or null")
+    text = value.strip()
+    return text or None
+
+
+def _parse_refs(value: Any, index: int) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        text = value.strip()
+        return (text,) if text else ()
+    if isinstance(value, (bytes, bytearray)) or not isinstance(value, Sequence):
+        raise PlannerError(f"tasks[{index}].refs must be a list of strings")
+    found: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise PlannerError(f"tasks[{index}].refs must be a list of strings")
+        token = item.strip()
+        if token not in found:
+            found.append(token)
+    return tuple(found)
 
 
 def _require_int(value: Any, label: str) -> int:

@@ -278,10 +278,12 @@ class PlanningBeforeSprintTests(unittest.TestCase):
         )
         rows = _by_id(result)
         self.assertEqual(rows[1][0].start, "2026-01-05")
-        self.assertEqual(rows[1][0].end, "2026-01-05")
-        self.assertLess(rows[1][0].end, rows[2][0].start)
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[2][0].end, "2026-01-08")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(len(rows[1]), 5)
+        self.assertTrue(all(row.hours == 1.5 for row in rows[1]))
+        self.assertLess(rows[1][-1].end, rows[2][0].start)
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[2][0].end, "2026-01-12")
         self.assertEqual(rows[2][0].hours, 24.0)
 
     def test_child_planning_task_also_gates_the_sprint(self) -> None:
@@ -304,13 +306,13 @@ class PlanningBeforeSprintTests(unittest.TestCase):
             ]
         )
         rows = _by_id(result)
-        self.assertEqual(rows[1][0].end, "2026-01-05")
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[2][0].end, "2026-01-07")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[2][0].end, "2026-01-11")
 
     def test_sprint_waits_for_the_later_linked_planning_task(self) -> None:
-        # Goal 2 outranks goal 1, so the child planning task is placed first.
-        # The sprint still starts the day after the later of the two.
+        # Goal 2 outranks goal 1. Both planning spans share the open days.
+        # The sprint starts the day after the later of the two ends.
         result = _plan(
             [
                 _task(
@@ -342,11 +344,11 @@ class PlanningBeforeSprintTests(unittest.TestCase):
         )
         rows = _by_id(result)
         self.assertEqual(rows[2][0].start, "2026-01-05")
-        self.assertEqual(rows[2][0].end, "2026-01-05")
-        self.assertEqual(rows[1][0].start, "2026-01-06")
-        self.assertEqual(rows[1][0].end, "2026-01-06")
-        self.assertEqual(rows[3][0].start, "2026-01-07")
-        self.assertEqual(rows[3][0].end, "2026-01-08")
+        self.assertEqual(rows[2][-1].end, "2026-01-09")
+        self.assertEqual(rows[1][0].start, "2026-01-05")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[3][0].start, "2026-01-10")
+        self.assertEqual(rows[3][0].end, "2026-01-11")
 
     def test_better_ranked_sprint_still_waits_for_planning(self) -> None:
         result = _plan(
@@ -373,7 +375,8 @@ class PlanningBeforeSprintTests(unittest.TestCase):
         )
         rows = _by_id(result)
         self.assertEqual(rows[1][0].start, INTAKE)
-        self.assertEqual(rows[2][0].start, "2026-01-06")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
         self.assertEqual(rows[2][0].notes, "missed deadline")
 
     def test_unscheduled_planning_blocks_its_sprint(self) -> None:
@@ -906,8 +909,8 @@ class EstimateAndScopeTests(unittest.TestCase):
         )
         self.assertEqual((store.get_task(outline.id), store.get_task(build.id)), before)
         rows = _by_id(result)
-        self.assertEqual(rows[outline.id][0].end, INTAKE)
-        self.assertEqual(rows[build.id][0].start, "2026-01-06")
+        self.assertEqual(rows[outline.id][-1].end, "2026-01-09")
+        self.assertEqual(rows[build.id][0].start, "2026-01-10")
         self.assertEqual(len(store.list_oplog()), 4)
 
 
@@ -957,7 +960,7 @@ class DeterminismTests(unittest.TestCase):
         )
         self.assertEqual(
             list(parsed["rows"][0]),
-            ["task_id", "title", "type", "start", "end", "hours", "notes", "wait"],
+            ["task_id", "title", "type", "start", "end", "hours", "notes", "wait", "refs"],
         )
 
 

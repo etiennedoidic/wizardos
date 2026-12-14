@@ -57,6 +57,10 @@ _TASK_FIELDS = frozenset(
         "wait_text",
         "goal_rank",
         "plan_later",
+        "session_hours",
+        "span_days",
+        "wait_for",
+        "refs",
         "start",
         "end",
     }
@@ -78,6 +82,10 @@ _TASK_NULLABLE = frozenset(
         "depends_on",
         "wait_text",
         "goal_rank",
+        "session_hours",
+        "span_days",
+        "wait_for",
+        "refs",
         "start",
         "end",
     }
@@ -136,6 +144,10 @@ class Task:
     wait_text: str | None
     goal_rank: int | None
     plan_later: bool
+    session_hours: float | None
+    span_days: int | None
+    wait_for: str | None
+    refs: tuple[str, ...]
     start: str | None
     end: str | None
     created_at: str
@@ -252,6 +264,14 @@ class Store:
             self.conn.execute(
                 "ALTER TABLE task ADD COLUMN plan_later INTEGER NOT NULL DEFAULT 0"
             )
+        if "session_hours" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN session_hours REAL")
+        if "span_days" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN span_days INTEGER")
+        if "wait_for" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN wait_for TEXT")
+        if "refs" not in have:
+            self.conn.execute("ALTER TABLE task ADD COLUMN refs TEXT")
 
     def close(self) -> None:
         self.conn.close()
@@ -378,6 +398,10 @@ class Store:
         wait_text: str | None = None,
         goal_rank: int | None = None,
         plan_later: bool = False,
+        session_hours: float | None = None,
+        span_days: int | None = None,
+        wait_for: str | None = None,
+        refs: Any = None,
         start: str | None = None,
         end: str | None = None,
     ) -> Task:
@@ -415,6 +439,10 @@ class Store:
                     "wait_text": _clean_wait_text(wait_text),
                     "goal_rank": _clean_goal_rank(goal_rank),
                     "plan_later": _clean_plan_later(plan_later),
+                    "session_hours": _clean_session_hours(session_hours),
+                    "span_days": _clean_span_days(span_days),
+                    "wait_for": _clean_wait_for(wait_for),
+                    "refs": _dump_refs(refs),
                     "start": start,
                     "end": end,
                 },
@@ -464,6 +492,14 @@ class Store:
             data["goal_rank"] = _clean_goal_rank(data["goal_rank"])
         if "plan_later" in data:
             data["plan_later"] = _clean_plan_later(data["plan_later"])
+        if "session_hours" in data:
+            data["session_hours"] = _clean_session_hours(data["session_hours"])
+        if "span_days" in data:
+            data["span_days"] = _clean_span_days(data["span_days"])
+        if "wait_for" in data:
+            data["wait_for"] = _clean_wait_for(data["wait_for"])
+        if "refs" in data:
+            data["refs"] = _dump_refs(data["refs"])
         with self.conn:
             current = self._require_task(task_id)
             if not data:
@@ -1025,7 +1061,44 @@ def _from_row(cls: type[T], row: sqlite3.Row) -> T:
     if cls is Task:
         data["depends_on"] = _load_depends(data.get("depends_on"))
         data["plan_later"] = bool(data.get("plan_later"))
+        data["refs"] = _load_refs(data.get("refs"))
+        if data.get("session_hours") is not None:
+            data["session_hours"] = float(data["session_hours"])
     return cls(**data)
+
+
+def _dump_refs(value: Any) -> str | None:
+    refs = _ref_ids(value)
+    if not refs:
+        return None
+    return json.dumps(refs, separators=(",", ":"))
+
+
+def _load_refs(value: Any) -> tuple[str, ...]:
+    return tuple(_ref_ids(value))
+
+
+def _ref_ids(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError("refs must be a list of strings") from exc
+    if isinstance(value, (bytes, bytearray)) or not isinstance(value, Sequence):
+        raise ValueError("refs must be a list of strings")
+    found: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("refs must be a list of strings")
+        token = item.strip()
+        if token not in found:
+            found.append(token)
+    return found
 
 
 def _dump_depends(value: Any) -> str | None:
@@ -1083,6 +1156,32 @@ def _clean_plan_later(value: Any) -> int:
     if isinstance(value, int) and value in (0, 1):
         return value
     raise ValueError("plan_later must be true or false")
+
+
+def _clean_session_hours(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("session_hours must be a number")
+    if value <= 0:
+        raise ValueError("session_hours must be positive")
+    return float(value)
+
+
+def _clean_span_days(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("span_days must be an integer")
+    return value
+
+
+def _clean_wait_for(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("wait_for must be a non-empty string or null")
+    return value.strip()
 
 
 def _clean_goal_rank(value: Any) -> int | None:

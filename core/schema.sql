@@ -50,6 +50,8 @@ CREATE INDEX IF NOT EXISTS idx_goal_category ON goal (category_id);
 -- wait_text is a condition with no date ("when truck sells"). goal_rank is
 -- the task's order inside its category. Rank 1 is first.
 -- plan_later 1 asks the planner for a Plan later placeholder before this step.
+-- session_hours, span_days, and wait_for describe a planning span.
+-- refs is a JSON array of note ids (scrolls) linked to the task.
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY,
     goal_id INTEGER REFERENCES goal (id) ON DELETE RESTRICT,
@@ -75,6 +77,10 @@ CREATE TABLE IF NOT EXISTS task (
     wait_text TEXT CHECK (wait_text IS NULL OR length(trim(wait_text)) > 0),
     goal_rank INTEGER CHECK (goal_rank IS NULL OR goal_rank >= 1),
     plan_later INTEGER NOT NULL DEFAULT 0 CHECK (plan_later IN (0, 1)),
+    session_hours REAL CHECK (session_hours IS NULL OR session_hours > 0),
+    span_days INTEGER,
+    wait_for TEXT CHECK (wait_for IS NULL OR length(trim(wait_for)) > 0),
+    refs TEXT CHECK (refs IS NULL OR json_type(refs) = 'array'),
     start TEXT CHECK (start IS NULL OR datetime(start) IS NOT NULL),
     "end" TEXT CHECK ("end" IS NULL OR datetime("end") IS NOT NULL),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
