@@ -7,11 +7,25 @@
   <title>Horlogium</title>
   <script>
     (function () {
-      var mode = new URLSearchParams(location.search).get("mode");
-      var eink = mode === "eink" ||
-        (mode !== "paper" && mode !== "color" &&
-          window.matchMedia("(prefers-contrast: more), (monochrome)").matches);
-      document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
+      var params = new URLSearchParams(location.search);
+      var profile = params.get("profile");
+      if (profile !== "phone" && profile !== "eink") profile = "";
+      if (!profile && params.get("mode") === "eink") profile = "eink";
+      var persist = profile !== "";
+      if (!profile) {
+        try { profile = localStorage.getItem("wos.profile") || ""; } catch (err) { profile = ""; }
+      }
+      if (profile === "phone" || profile === "eink") {
+        document.documentElement.setAttribute("data-profile", profile);
+        if (persist) {
+          try { localStorage.setItem("wos.profile", profile); } catch (err) { /* private window */ }
+        }
+      }
+      var layout = params.get("layout");
+      if (layout !== "print" && layout !== "desktop" && layout !== "mobile") {
+        layout = window.matchMedia("(max-width: 800px)").matches ? "mobile" : "desktop";
+      }
+      document.documentElement.setAttribute("data-layout", layout);
     })();
   </script>
   <link rel="stylesheet" href="year.css">
@@ -40,7 +54,7 @@
           <a id="today-link" href="today.html">Day</a>
           <a id="week-link" href="week.html">Week</a>
           <button type="button" id="undo" disabled>Undo</button>
-          <button type="button" id="mode-toggle" aria-pressed="false">Eink</button>
+          <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
           <button type="button" id="print-sheet">Print</button>
         </div>
       </div>

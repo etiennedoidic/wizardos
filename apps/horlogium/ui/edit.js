@@ -18,8 +18,21 @@
     if (node) node.textContent = text;
   }
 
+  function sameId(a, b) {
+    return String(a) === String(b);
+  }
+
   function itemById(id) {
     return api && api.item(id);
+  }
+
+  function allItems() {
+    return api && api.items ? api.items() : [];
+  }
+
+  function afterCommit(session, fallback) {
+    if (session && session.announce) live(session.announce);
+    else live(fallback);
   }
 
   function dates() {
@@ -80,7 +93,7 @@
     if (at == null) {
       at = 0;
       for (var i = 0; i < list.length; i += 1) {
-        if (list[i].id === id) at = i;
+        if (sameId(list[i].id, id)) at = i;
       }
     }
     carry = { id: id, date: date, index: at, originDate: date, originIndex: at, via: via || "key" };
@@ -121,17 +134,22 @@
     var start = global.HorlogiumPlan.parseIso(item.start);
     var end = global.HorlogiumPlan.parseIso(item.end);
     var dest = global.HorlogiumPlan.parseIso(snapshot.date);
-    if (moving && start && end && dest) {
-      var span = global.HorlogiumPlan.moveSpan(start, end, dest);
-      if (span) {
-        patches.push({
-          id: item.id,
-          fields: { start: global.HorlogiumPlan.iso(span.start), end: global.HorlogiumPlan.iso(span.end) },
-          before: { start: item.start, end: item.end }
-        });
+    if (moving && dest) {
+      var shifted = global.HorlogiumPlan.shiftRun(allItems(), item.id, dest);
+      if (shifted && shifted.length) {
+        patches = shifted;
+      } else if (start && end) {
+        var span = global.HorlogiumPlan.moveSpan(start, end, dest);
+        if (span) {
+          patches.push({
+            id: item.id,
+            fields: { start: global.HorlogiumPlan.iso(span.start), end: global.HorlogiumPlan.iso(span.end) },
+            before: { start: item.start, end: item.end }
+          });
+        }
       }
     }
-    var ordered = itemsOn(snapshot.date).filter(function (row) { return row.id !== item.id; });
+    var ordered = itemsOn(snapshot.date).filter(function (row) { return !sameId(row.id, item.id); });
     var index = snapshot.index;
     if (index < 0) index = 0;
     if (index > ordered.length) index = ordered.length;
@@ -162,9 +180,9 @@
       live("Cancelled.");
       return;
     }
-    api.commit(patches, false).then(function () {
+    api.commit(patches, false).then(function (session) {
       var title = item ? item.title : "Item";
-      live("Moved " + title + ".");
+      afterCommit(session, "Moved " + title + ".");
     }, function (err) {
       live(err && err.message ? err.message : "The change was not saved.");
     });
@@ -173,7 +191,7 @@
   function nudge(id, date, direction) {
     var list = itemsOn(date);
     var index = -1;
-    for (var i = 0; i < list.length; i += 1) if (list[i].id === id) index = i;
+    for (var i = 0; i < list.length; i += 1) if (sameId(list[i].id, id)) index = i;
     var next = index + direction;
     if (index < 0 || next < 0 || next >= list.length) {
       live("Already at the end of the day.");
@@ -217,7 +235,7 @@
       carry.date = list[next];
       carry.index = itemsOn(carry.date).length;
     } else if (key === "ArrowUp" || key === "ArrowDown") {
-      var count = itemsOn(carry.date).length + (itemsOn(carry.date).some(function (row) { return row.id === carry.id; }) ? 0 : 1);
+      var count = itemsOn(carry.date).length + (itemsOn(carry.date).some(function (row) { return sameId(row.id, carry.id); }) ? 0 : 1);
       var delta = key === "ArrowUp" ? -1 : 1;
       var index = carry.index + delta;
       if (index < 0) index = 0;
@@ -299,10 +317,10 @@
     if (!drop || !carry) return;
     carry.date = drop.dataset.drop;
     var list = itemsOn(carry.date);
-    if (over && over.dataset.date === carry.date && over.dataset.id !== carry.id) {
+    if (over && over.dataset.date === carry.date && !sameId(over.dataset.id, carry.id)) {
       var index = 0;
       for (var i = 0; i < list.length; i += 1) {
-        if (list[i].id === over.dataset.id) index = i;
+        if (sameId(list[i].id, over.dataset.id)) index = i;
       }
       carry.index = index;
     } else {
@@ -519,16 +537,21 @@
       start: global.HorlogiumPlan.iso(span.start),
       end: global.HorlogiumPlan.iso(span.end)
     };
-    if (fields.start === item.start && fields.end === item.end) {
+    var shifted = global.HorlogiumPlan.shiftRun(allItems(), item.id, span.start);
+    var patches = shifted && shifted.length ? shifted : [{
+      id: item.id,
+      fields: fields,
+      before: { start: item.start, end: item.end }
+    }];
+    if (fields.start === item.start && (!shifted || !shifted.length)) {
       closeMove();
       live(item.title + " is already there.");
       return;
     }
-    var before = { start: item.start, end: item.end };
     dialog.hidden = true;
     dialogItem = null;
-    api.commit([{ id: item.id, fields: fields, before: before }], false).then(function () {
-      live("Moved " + item.title + " to " + global.HorlogiumPlan.formatSpan(span.start, span.end) + ".");
+    api.commit(patches, false).then(function (session) {
+      afterCommit(session, "Moved " + item.title + " to " + global.HorlogiumPlan.formatSpan(span.start, span.end) + ".");
     }, function (err) {
       live(err && err.message ? err.message : "The change was not saved.");
     });
@@ -560,6 +583,7 @@
     api = {
       root: root,
       item: handlers.item,
+      items: handlers.items || function () { return []; },
       itemsOn: handlers.itemsOn,
       commit: handlers.commit
     };

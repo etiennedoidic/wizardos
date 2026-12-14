@@ -1,7 +1,11 @@
-"""Stand-in plan items: range query, PATCH, conflicts, week bounds, fallback.
+"""Plan-view contract for Peon #3's plan items.
 
-``core.plan_items`` is a stand-in for Peon #3. These tests are the contract
-the views build against. ``plan.js`` copies the date and conflict rules.
+The views do not register ``/api/plan/items``. A tiny fake server in this
+file speaks the shape from ``peon3/devdb`` at 940704e: an overlap GET,
+``base_version`` on PATCH, HTTP 409 when that version is stale, a
+``conflicts`` list on a successful write, and a plain-text dependency
+error that does not write. ``core.plan_view`` is the Python copy of the
+page's mapping, run grouping, and response reading.
 """
 
 import json
@@ -10,364 +14,339 @@ import threading
 import unittest
 from datetime import date
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.horlogium import document_decision, serve  # noqa: E402
-from core.plan_items import (  # noqa: E402
-    CATEGORY_RANK,
-    DAY_CAPACITY_HOURS,
-    conflict_note,
-    day_conflicts,
-    move_span,
-    move_to_week,
-    week_bounds,
+from core.horlogium import document_decision  # noqa: E402
+from core.plan_view import (  # noqa: E402
+    interpret_patch,
+    normalize_item,
+    patch_payload,
+    planning_runs,
+    scroll_count,
+    shift_run,
 )
 
 UI = ROOT / "apps" / "horlogium" / "ui"
 
-SPAN = {
-    "rows": [
-        {
-            "task_id": 1,
-            "title": "In December",
-            "category": "shop",
-            "type": "work",
-            "start": "2026-12-01",
-            "end": "2026-12-10",
-            "hours": 4,
-        },
-        {
-            "task_id": 2,
-            "title": "Across the year",
-            "category": "study",
-            "type": "sprint",
-            "start": "2026-12-28",
-            "end": "2027-01-08",
-            "hours": 12,
-            "h_per_week": 6,
-        },
-    ]
-}
 
-TIED = {
-    "rows": [
-        {
-            "task_id": 1,
-            "title": "Bench",
-            "category": "shop",
-            "type": "work",
-            "start": "2026-12-31",
-            "end": "2026-12-31",
-            "hours": 2,
-            "goal_rank": 1,
-        },
-        {
-            "task_id": 2,
-            "title": "Books",
-            "category": "money",
-            "type": "work",
-            "start": "2026-12-31",
-            "end": "2026-12-31",
-            "hours": 2,
-            "goal_rank": 1,
-        },
-        {
-            "task_id": 3,
-            "title": "Later goal",
-            "category": "shop",
-            "type": "work",
-            "start": "2026-12-31",
-            "end": "2026-12-31",
-            "hours": 2,
-            "goal_rank": 2,
-        },
-    ]
-}
+def _seed():
+    raw = json.loads((UI / "fixtures" / "items.json").read_text(encoding="utf-8"))
+    return [dict(item) for item in raw["items"]]
 
 
-def _item(item_id, title, category, hours, goal_rank=None, rank=0, done=False, day="2026-12-31"):
-    category_rank = CATEGORY_RANK.get(category, 100)
-    return {
-        "id": item_id,
-        "title": title,
-        "category": category,
-        "category_rank": category_rank,
-        "goal_rank": category_rank if goal_rank is None else goal_rank,
-        "type": "work",
-        "start": day,
-        "end": day,
-        "hours": hours,
-        "h_per_week": None,
-        "done": done,
-        "rank": rank,
-    }
+class _Store:
+    def __init__(self):
+        self.items = _seed()
+        self.lock = threading.Lock()
 
 
-class DateMathTest(unittest.TestCase):
-    def test_week_bounds_cross_the_year(self):
-        # 14 Dec 2026 is a Monday, so 31 Dec is a Thursday and 1 Jan 2027
-        # is a Friday. That week still starts on 28 Dec 2026.
-        self.assertEqual(date(2026, 12, 14).weekday(), 0)
-        self.assertEqual(date(2026, 12, 31).weekday(), 3)
-        self.assertEqual(date(2027, 1, 1).weekday(), 4)
-        self.assertEqual(week_bounds(date(2026, 12, 14)), (date(2026, 12, 14), date(2026, 12, 20)))
-        self.assertEqual(week_bounds(date(2026, 12, 31)), (date(2026, 12, 28), date(2027, 1, 3)))
-        self.assertEqual(week_bounds(date(2027, 1, 1)), (date(2026, 12, 28), date(2027, 1, 3)))
-        self.assertEqual(week_bounds(date(2027, 1, 4)), (date(2027, 1, 4), date(2027, 1, 10)))
-
-    def test_move_span_keeps_its_length_across_the_year(self):
-        start, end = date(2026, 12, 28), date(2027, 1, 8)
-        self.assertEqual((end - start).days, 11)
-        self.assertEqual(move_span(start, end, date(2026, 12, 30)), (date(2026, 12, 30), date(2027, 1, 10)))
-        self.assertEqual(
-            move_span(date(2026, 12, 31), date(2026, 12, 31), date(2027, 1, 1)),
-            (date(2027, 1, 1), date(2027, 1, 1)),
-        )
-        # Thursday 31 Dec, moved into the week of Monday 4 Jan, stays a Thursday.
-        self.assertEqual(
-            move_to_week(date(2026, 12, 31), date(2026, 12, 31), date(2027, 1, 4)),
-            (date(2027, 1, 7), date(2027, 1, 7)),
-        )
-        self.assertEqual(
-            move_to_week(start, end, date(2027, 1, 4)),
-            (date(2027, 1, 4), date(2027, 1, 15)),
-        )
-
-    def test_goal_rank_is_the_tiebreaker_for_the_flag(self):
-        day = date(2026, 12, 31)
-        # Same category and rank. The worse goal_rank is placed second and flagged.
-        notes = day_conflicts(
-            [
-                _item("low", "Low", "shop", 2, goal_rank=2),
-                _item("high", "High", "shop", 2, goal_rank=1),
-            ],
-            day,
-            day,
-            day_capacity=3,
-        )
-        self.assertEqual(len(notes), 1)
-        self.assertEqual(notes[0]["flagged_id"], "low")
-        self.assertIn("Flagged: Low.", notes[0]["note"])
-        self.assertEqual(notes[0]["note"], conflict_note(notes[0]["hours"], 3, "Low"))
-
-        # Equal goal_rank: category rank (shop before money) decides who is flagged.
-        notes = day_conflicts(
-            [
-                _item("money", "Books", "money", 2, goal_rank=1),
-                _item("shop", "Bench", "shop", 2, goal_rank=1),
-            ],
-            day,
-            day,
-            day_capacity=3,
-        )
-        self.assertEqual(notes[0]["flagged_id"], "money")
-
-        # User rank beats both. The later rank is flagged even if its category is better.
-        notes = day_conflicts(
-            [
-                _item("first", "First", "money", 2, goal_rank=9, rank=0),
-                _item("second", "Second", "shop", 2, goal_rank=1, rank=10),
-            ],
-            day,
-            day,
-            day_capacity=3,
-        )
-        self.assertEqual(notes[0]["flagged_id"], "second")
-
-    def test_done_items_are_not_counted(self):
-        day = date(2026, 12, 31)
-        notes = day_conflicts(
-            [
-                _item("a", "Finished", "shop", 5, done=True),
-                _item("b", "Left", "study", 1),
-            ],
-            day,
-            day,
-            day_capacity=3,
-        )
-        self.assertEqual(notes, [])
-
-    def test_order_uses_the_same_tiebreak(self):
-        day = date(2026, 12, 31)
-        items = [
-            _item("b", "Books", "money", 1, goal_rank=1, rank=0),
-            _item("a", "Bench", "shop", 1, goal_rank=1, rank=0),
-        ]
-        from core.plan_items import item_sort_key
-
-        ordered = sorted(items, key=item_sort_key)
-        self.assertEqual([item["id"] for item in ordered], ["a", "b"])
+STORE = _Store()
 
 
-class ItemsApiTest(unittest.TestCase):
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def _send(self, status, body, content_type):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, status, payload):
+        self._send(status, json.dumps(payload), "application/json")
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/plan/items":
+            self._json(404, {"error": "not_found", "message": "no such route"})
+            return
+        query = parse_qs(parsed.query)
+        start = (query.get("from") or [""])[0]
+        end = (query.get("to") or [""])[0]
+        if not start or not end:
+            self._json(400, {"error": "bad_request", "message": "from and to are required"})
+            return
+        if start > end:
+            self._json(400, {"error": "bad_request", "message": "from is after to"})
+            return
+        intake = (query.get("intake_id") or [""])[0]
+        with STORE.lock:
+            items = []
+            for item in STORE.items:
+                if intake and item["intake_id"] != intake:
+                    continue
+                if item["start"] <= end and item["end"] >= start:
+                    items.append(dict(item))
+        items.sort(key=lambda item: (item["start"], item["rank"], item["id"]))
+        self._json(200, {"from": start, "to": end, "items": items})
+
+    def do_PATCH(self):
+        parsed = urlparse(self.path)
+        prefix = "/api/plan/items/"
+        if not parsed.path.startswith(prefix):
+            self._json(404, {"error": "not_found", "message": "no such route"})
+            return
+        raw_id = parsed.path[len(prefix):]
+        if not raw_id.isdigit():
+            self._json(404, {"error": "not_found", "message": "no such item"})
+            return
+        item_id = int(raw_id)
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            fields = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._send(400, "not json", "text/plain; charset=utf-8")
+            return
+        if "base_version" not in fields:
+            self._json(400, {"error": "bad_request", "message": "base_version is required"})
+            return
+        with STORE.lock:
+            current = None
+            for item in STORE.items:
+                if item["id"] == item_id:
+                    current = item
+                    break
+            if current is None:
+                self._json(404, {"error": "not_found", "message": "no such item"})
+                return
+            base = fields["base_version"]
+            if base != current["version"]:
+                self._json(
+                    409,
+                    {
+                        "error": "conflict",
+                        "message": f"base_version {base} != current {current['version']}",
+                        "base_version": base,
+                        "version": current["version"],
+                    },
+                )
+                return
+            if fields.get("start") == "1999-01-01":
+                self._send(
+                    400,
+                    "starts 1999-01-01 before predecessor 1 ends 2026-12-31",
+                    "text/plain; charset=utf-8",
+                )
+                return
+            for key in ("start", "end", "done", "rank"):
+                if key in fields:
+                    current[key] = fields[key]
+            current["version"] = current["version"] + 1
+            conflicts = []
+            if current["start"] < "2027-03-17" and item_id == 904:
+                conflicts.append(
+                    f"starts {current['start']} before predecessor 903 ends 2027-03-18"
+                )
+            self._json(200, {"item": dict(current), "conflicts": conflicts})
+
+
+class FakePlanApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.thread.join(timeout=5)
+
     def setUp(self):
-        self.tmp = TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.data = Path(self.tmp.name)
-        plans = self.data / "horlogium" / "plans"
-        plans.mkdir(parents=True)
-        (plans / "span.json").write_text(json.dumps(SPAN), encoding="utf-8")
-        (plans / "tied.json").write_text(json.dumps(TIED), encoding="utf-8")
-        self.httpd = None
-        self.thread = None
-        self._start()
-
-    def tearDown(self):
-        self._stop()
-
-    def _start(self):
-        self.httpd = serve(self.data, port=0)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        self.port = self.httpd.server_address[1]
-
-    def _stop(self):
-        httpd = self.httpd
-        thread = self.thread
-        self.httpd = None
-        self.thread = None
-        if httpd is not None:
-            httpd.shutdown()
-            httpd.server_close()
-        if thread is not None:
-            thread.join(timeout=5)
+        with STORE.lock:
+            STORE.items = _seed()
 
     def request(self, method, path, body=None):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        try:
-            headers = {"Content-Type": "application/json"} if body is not None else {}
-            raw = None if body is None else json.dumps(body).encode()
-            conn.request(method, path, body=raw, headers=headers)
-            response = conn.getresponse()
-            payload = response.read().decode()
-            return response.status, json.loads(payload)
-        finally:
-            conn.close()
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {} if body is None else {"Content-Type": "application/json"}
+        conn.request(method, path, body=data, headers=headers)
+        res = conn.getresponse()
+        raw = res.read().decode("utf-8")
+        content_type = res.headers.get("Content-Type") or ""
+        parsed = None
+        if "json" in content_type:
+            parsed = json.loads(raw)
+        conn.close()
+        return res.status, content_type, raw, parsed
 
-    def test_range_query_includes_a_span_that_crosses_the_year(self):
-        status, body = self.request("GET", "/api/plan/items?plan=span&from=2026-12-01&to=2026-12-05")
+    def test_overlap_and_required_range(self):
+        status, _, _, body = self.request("GET", "/api/plan/items")
+        self.assertEqual(status, 400)
+        status, _, _, body = self.request("GET", "/api/plan/items?from=2027-03-20&to=2027-03-15")
+        self.assertEqual(status, 400)
+        status, _, _, body = self.request(
+            "GET", "/api/plan/items?from=2027-03-16&to=2027-03-18&intake_id=kit-2026"
+        )
         self.assertEqual(status, 200)
-        self.assertEqual(body["stand_in"], True)
-        self.assertEqual([item["id"] for item in body["items"]], ["1@2026-12-01"])
-
-        status, empty = self.request("GET", "/api/plan/items?plan=span&from=2026-12-20&to=2026-12-27")
+        self.assertEqual(body["from"], "2027-03-16")
+        self.assertEqual([item["id"] for item in body["items"]], [902, 903])
+        status, _, _, empty = self.request(
+            "GET", "/api/plan/items?from=2027-03-16&to=2027-03-18&intake_id=other"
+        )
         self.assertEqual(status, 200)
         self.assertEqual(empty["items"], [])
 
-        status, crossing = self.request("GET", "/api/plan/items?plan=span&from=2026-12-31&to=2027-01-02")
-        self.assertEqual(status, 200)
-        self.assertEqual([item["id"] for item in crossing["items"]], ["2@2026-12-28"])
-        self.assertEqual(crossing["items"][0]["end"], "2027-01-08")
-        self.assertFalse((self.data / "horlogium" / "items.json").exists())
+    def test_patch_requires_base_version_and_conflicts_stick(self):
+        status, _, _, body = self.request("PATCH", "/api/plan/items/901", {"start": "2027-03-22"})
+        self.assertEqual(status, 400)
+        self.assertIn("base_version", body["message"])
 
-    def test_patch_move_done_and_rank_persist_across_restart(self):
-        status, moved = self.request(
+        status, content_type, raw, body = self.request(
             "PATCH",
-            "/api/plan/items/2@2026-12-28?plan=span",
-            {"start": "2027-01-04", "end": "2027-01-15"},
+            "/api/plan/items/904",
+            {"start": "2027-03-16", "end": "2027-03-16", "base_version": 1},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(moved["id"], "2@2026-12-28")
-        self.assertEqual(moved["start"], "2027-01-04")
-        self.assertEqual(moved["end"], "2027-01-15")
+        self.assertIn("application/json", content_type)
+        self.assertEqual(body["item"]["version"], 2)
+        self.assertEqual(body["item"]["start"], "2027-03-16")
+        self.assertEqual(body["conflicts"], ["starts 2027-03-16 before predecessor 903 ends 2027-03-18"])
+        read = interpret_patch(status, content_type, raw)
+        self.assertEqual(read["kind"], "applied")
+        self.assertIn("predecessor 903", read["message"])
 
-        status, december = self.request("GET", "/api/plan/items?plan=span&from=2026-12-01&to=2026-12-31")
-        self.assertEqual([item["id"] for item in december["items"]], ["1@2026-12-01"])
-        status, january = self.request("GET", "/api/plan/items?plan=span&from=2027-01-01&to=2027-01-20")
-        self.assertEqual([item["id"] for item in january["items"]], ["2@2026-12-28"])
+        status, _, _, listed = self.request("GET", "/api/plan/items?from=2027-03-16&to=2027-03-16")
+        moved = [item for item in listed["items"] if item["id"] == 904]
+        self.assertEqual(moved[0]["version"], 2)
+        self.assertEqual(moved[0]["start"], "2027-03-16")
 
-        status, done = self.request(
-            "PATCH",
-            "/api/plan/items/2@2026-12-28?plan=span",
-            {"done": True, "rank": 4},
+    def test_stale_version_writes_nothing(self):
+        status, content_type, raw, body = self.request(
+            "PATCH", "/api/plan/items/901", {"done": True, "base_version": 0}
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(done["done"])
-        self.assertEqual(done["rank"], 4)
-        self.assertEqual(done["start"], "2027-01-04")
+        self.assertEqual(status, 409)
+        self.assertEqual(body["error"], "conflict")
+        self.assertEqual(body["message"], "base_version 0 != current 1")
+        self.assertEqual(body["base_version"], 0)
+        self.assertEqual(body["version"], 1)
+        read = interpret_patch(status, content_type, raw)
+        self.assertEqual(read["kind"], "stale")
+        self.assertEqual(read["message"], "Changed elsewhere, reloaded.")
+        status, _, _, listed = self.request("GET", "/api/plan/items?from=2027-03-15&to=2027-03-15")
+        self.assertFalse(listed["items"][0]["done"])
+        self.assertEqual(listed["items"][0]["version"], 1)
 
-        self._stop()
-        self._start()
-        status, body = self.request("GET", "/api/plan/items?plan=span&from=2027-01-01&to=2027-01-31")
-        self.assertEqual(status, 200)
-        item = body["items"][0]
-        self.assertEqual(item["id"], "2@2026-12-28")
-        self.assertEqual(item["start"], "2027-01-04")
-        self.assertEqual(item["end"], "2027-01-15")
-        self.assertTrue(item["done"])
-        self.assertEqual(item["rank"], 4)
-        store = json.loads((self.data / "horlogium" / "items.json").read_text(encoding="utf-8"))
-        self.assertEqual(store["plans"]["span"]["items"][1]["done"], True)
-
-    def test_category_rank_flags_the_lower_priority_item(self):
-        status, body = self.request("GET", "/api/plan/items?plan=tied&from=2026-12-31&to=2026-12-31")
-        self.assertEqual(status, 200)
-        self.assertEqual([item["id"] for item in body["items"]], ["1@2026-12-31", "2@2026-12-31", "3@2026-12-31"])
-        self.assertEqual(body["items"][0]["goal_rank"], 1)
-        self.assertEqual(body["items"][0]["category_rank"], CATEGORY_RANK["shop"])
-        self.assertEqual(body["items"][1]["category_rank"], CATEGORY_RANK["money"])
-        self.assertEqual(len(body["conflicts"]), 1)
-        # Bench and Books share goal_rank 1. Shop is placed before money,
-        # so Books is the item that crosses the daily share.
-        self.assertGreater(body["conflicts"][0]["hours"], DAY_CAPACITY_HOURS)
-        self.assertEqual(body["conflicts"][0]["flagged_id"], "2@2026-12-31")
-        self.assertIn("Flagged: Books.", body["conflicts"][0]["note"])
-
-        status, patched = self.request(
+    def test_plain_text_dependency_error_does_not_write(self):
+        status, content_type, raw, _ = self.request(
             "PATCH",
-            "/api/plan/items/2@2026-12-31?plan=tied",
-            {"done": True},
+            "/api/plan/items/901",
+            {"start": "1999-01-01", "end": "1999-01-01", "base_version": 1},
         )
-        self.assertTrue(patched["done"])
-        status, body = self.request("GET", "/api/plan/items?plan=tied&from=2026-12-31&to=2026-12-31")
-        self.assertEqual(body["conflicts"][0]["flagged_id"], "3@2026-12-31")
-        self.assertIn("Flagged: Later goal.", body["conflicts"][0]["note"])
+        self.assertEqual(status, 400)
+        self.assertTrue(content_type.startswith("text/plain"))
+        self.assertIn("before predecessor", raw)
+        read = interpret_patch(status, content_type, raw)
+        self.assertEqual(read["kind"], "plain")
+        self.assertIn("before predecessor", read["message"])
+        status, _, _, listed = self.request("GET", "/api/plan/items?from=2027-03-15&to=2027-03-15")
+        self.assertEqual(listed["items"][0]["start"], "2027-03-15")
 
-    def test_bad_patch_does_not_write(self):
-        status, body = self.request("GET", "/api/plan/items?plan=missing&from=2026-12-01&to=2026-12-02")
+    def test_non_numeric_id_is_not_found(self):
+        status, _, _, body = self.request(
+            "PATCH", "/api/plan/items/8@2027-02-05", {"done": True, "base_version": 1}
+        )
         self.assertEqual(status, 404)
         self.assertEqual(body["error"], "not_found")
 
-        status, body = self.request("GET", "/api/plan/items?plan=span&from=2026-13-01&to=2026-12-02")
-        self.assertEqual(status, 400)
 
-        status, body = self.request(
-            "PATCH",
-            "/api/plan/items/2@2026-12-28?plan=span",
-            {"start": "2027-02-01"},
+class PlanViewTest(unittest.TestCase):
+    def test_normalize_keeps_wire_ids_and_legacy_rows(self):
+        wire = normalize_item(_seed()[0])
+        self.assertEqual(wire["id"], 901)
+        self.assertEqual(wire["version"], 1)
+        self.assertEqual(wire["by"], "human")
+        self.assertFalse(wire["wait"])
+        self.assertEqual(wire["category_rank"], 1)
+        legacy = normalize_item(
+            {
+                "task_id": 14,
+                "title": "Quarterly books",
+                "type": "work",
+                "category": "study",
+                "start": "2027-03-21",
+                "end": "2027-03-21",
+                "h_per_week": 4,
+                "depends_on": "12, 13",
+            }
         )
-        self.assertEqual(status, 400)
-        self.assertIn("end is before start", body["message"])
-        self.assertFalse((self.data / "horlogium" / "items.json").exists())
+        self.assertEqual(legacy["id"], "14@2027-03-21")
+        self.assertEqual(legacy["version"], 1)
+        self.assertEqual(legacy["category_rank"], 6)
+        self.assertEqual(legacy["depends_on"], "12, 13")
+        self.assertIsNone(normalize_item({"type": "habit-reserved", "start": "2027-01-01", "end": "2027-01-01"}))
 
-        status, body = self.request("PATCH", "/api/plan/items/9@2026-12-01?plan=span", {"done": True})
-        self.assertEqual(status, 404)
-        self.assertFalse((self.data / "horlogium" / "items.json").exists())
+    def test_scrolls_come_from_the_note_when_the_wire_has_none(self):
+        self.assertEqual(scroll_count({"notes": "2 scrolls"}), 2)
+        self.assertEqual(scroll_count({"scrolls": 4}), 4)
+        self.assertEqual(scroll_count({"scrolls": ["a", "b", "c"]}), 3)
+        self.assertIsNone(scroll_count({"notes": "no count here"}))
 
-        status, body = self.request("PATCH", "/api/plan/items/1@2026-12-01?plan=span", {})
-        self.assertEqual(status, 400)
+    def test_planning_run_labels_the_wait_gap(self):
+        items = [normalize_item(row) for row in _seed()]
+        runs = planning_runs(items)
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run["task_id"], 80)
+        self.assertEqual(run["sessions"], 5)
+        self.assertEqual(run["scrolls"], 2)
+        labels = [day["label"] for day in run["days"]]
+        self.assertEqual(labels[0], "Day 1 of 5")
+        self.assertEqual(labels[1], "Day 2 of 5")
+        self.assertEqual(labels[2], "Waiting for info · 2 days")
+        self.assertEqual(labels[3], "Waiting for info · 2 days")
+        self.assertEqual(labels[4], "Day 3 of 5")
+        self.assertEqual(labels[6], "Day 5 of 5")
+        self.assertEqual(run["days"][0]["edge"], "start")
+        self.assertEqual(run["days"][-1]["edge"], "end")
+        self.assertEqual(run["days"][2]["role"], "wait")
 
-    def test_bundled_fixture_flags_the_lower_category_on_the_full_day(self):
-        status, body = self.request(
-            "GET",
-            "/api/plan/items?plan=kit-2026&from=2027-03-21&to=2027-03-21",
+    def test_shift_run_moves_every_piece_including_the_wait(self):
+        items = [normalize_item(row) for row in _seed()]
+        self.assertIsNone(shift_run(items, 14, date(2027, 3, 22)))
+        patches = shift_run(items, 901, date(2027, 3, 22))
+        self.assertEqual(len(patches), 6)
+        by_id = {patch["id"]: patch for patch in patches}
+        self.assertEqual(by_id[901]["fields"]["start"], "2027-03-22")
+        self.assertEqual(by_id[903]["fields"], {"start": "2027-03-24", "end": "2027-03-25"})
+        self.assertEqual(by_id[906]["fields"]["end"], "2027-03-28")
+        self.assertEqual(by_id[901]["before"]["start"], "2027-03-15")
+        self.assertEqual(shift_run(items, 901, date(2027, 3, 15)), [])
+        lone = [normalize_item({
+            "id": 1,
+            "version": 1,
+            "intake_id": "kit-2026",
+            "task_id": 8,
+            "title": "Planner schema",
+            "type": "planning",
+            "start": "2027-02-05",
+            "end": "2027-03-02",
+            "hours": 36,
+            "done": False,
+            "rank": 1,
+            "category": "study",
+        })]
+        self.assertIsNone(shift_run(lone, 1, date(2027, 2, 8)))
+
+    def test_patch_payload_sends_base_version(self):
+        self.assertEqual(
+            patch_payload({"version": 3}, {"done": True, "hours": 9}),
+            {"done": True, "base_version": 3},
         )
-        self.assertEqual(status, 200)
-        titles = [item["title"] for item in body["items"]]
-        self.assertIn("Quarterly books", titles)
-        self.assertIn("Bookshelf carcase", titles)
-        self.assertEqual(len(body["conflicts"]), 1)
-        self.assertEqual(body["conflicts"][0]["flagged_id"], "14@2027-03-21")
-        self.assertIn("Flagged: Quarterly books.", body["conflicts"][0]["note"])
-        self.assertNotIn("color", body["conflicts"][0]["note"].lower())
+        self.assertEqual(patch_payload({}, {"rank": 10})["base_version"], 1)
 
 
-class ItemsFallbackTest(unittest.TestCase):
+class ItemsSourceTest(unittest.TestCase):
     def test_missing_api_is_a_fixture_fallback(self):
         self.assertEqual(document_decision(404, "application/json", "json"), "fallback")
         self.assertEqual(document_decision(404, "text/html", "json"), "fallback")
@@ -380,21 +359,68 @@ class ItemsFallbackTest(unittest.TestCase):
         self.assertIn("Edits on this page are not saved.", loader)
         self.assertIn("fixtures/plan.json", loader)
         self.assertIn("fixtures/plan.tsv", loader)
+        self.assertIn("fixtures/items.json", loader)
         self.assertIn("Sample data", loader)
-        for name in ("weekBounds", "moveSpan", "moveToWeek", "itemSortKey", "dayConflicts"):
+        self.assertIn("intake_id", loader)
+        self.assertIn("wos.profile", loader)
+        self.assertIn("data-profile", loader)
+        self.assertIn("data-layout", loader)
+        self.assertIn('params.get("mode") === "eink"', loader)
+        for name in (
+            "weekBounds",
+            "moveSpan",
+            "moveToWeek",
+            "itemSortKey",
+            "dayConflicts",
+            "normalizeItem",
+            "planningRuns",
+            "scrollCount",
+            "shiftRun",
+            "patchPayload",
+            "interpretPatch",
+        ):
             self.assertIn("function " + name, plan)
-        self.assertIn("core.plan_items", plan)
+        for name in ("resolveProfile", "applyProfile", "applyLayout", "layoutFromViewport", "storedProfile"):
+            self.assertIn("function " + name, loader)
+        self.assertIn("core.plan_view", plan)
+        self.assertNotIn("core.plan_items", plan)
+        self.assertNotIn('set("mode"', plan)
+        self.assertIn("Changed elsewhere, reloaded.", plan)
         css = (UI / "year.css").read_text(encoding="utf-8")
+        board = (UI / "board.css").read_text(encoding="utf-8")
         self.assertIn("262mm", css)
         self.assertIn("188mm", css)
         self.assertIn("Letter", css)
         self.assertIn("A4", css)
-        # 5mm margin on each side. The sheet stays inside both landscape pages.
+        self.assertIn('[data-profile="eink"]', css)
+        self.assertIn('[data-profile="phone"]', board)
+        self.assertIn('[data-profile="eink"]', board)
+        self.assertIn('[data-layout="mobile"]', board)
+        self.assertNotIn("data-mode", css)
+        self.assertNotIn("data-mode", board)
         letter_w, letter_h = 279.4, 215.9
         a4_w, a4_h = 297.0, 210.0
         sheet_w, sheet_h, margin = 262.0, 188.0, 5.0
         self.assertLessEqual(sheet_w + margin * 2, min(letter_w, a4_w))
         self.assertLessEqual(sheet_h + margin * 2, min(letter_h, a4_h))
+
+    def test_pages_use_profile_and_the_stand_in_is_gone(self):
+        self.assertFalse((ROOT / "core" / "plan_items.py").exists())
+        server = (ROOT / "core" / "horlogium.py").read_text(encoding="utf-8")
+        self.assertNotIn("plan_items", server)
+        for name in ("year.html", "week.html", "today.html"):
+            text = (UI / name).read_text(encoding="utf-8")
+            self.assertIn('getItem("wos.profile")', text)
+            self.assertIn('setAttribute("data-profile"', text)
+            self.assertIn('setAttribute("data-layout"', text)
+            self.assertIn('params.get("mode") === "eink"', text)
+            self.assertNotIn("data-mode", text)
+            self.assertNotIn("prefers-contrast", text)
+        for name in ("year.js", "week.js", "today.js"):
+            text = (UI / name).read_text(encoding="utf-8")
+            self.assertNotIn("data-mode", text)
+            self.assertNotIn('set("mode"', text)
+            self.assertIn('getAttribute("data-profile")', text)
 
 
 if __name__ == "__main__":

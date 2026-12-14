@@ -253,7 +253,7 @@
   }
 
   function pageSize() {
-    if (document.documentElement.getAttribute("data-mode") !== "eink") return 0;
+    if (document.documentElement.getAttribute("data-profile") !== "eink") return 0;
     var count = Math.floor((window.innerHeight - 460) / 240);
     return count < 1 ? 1 : count;
   }
@@ -282,6 +282,7 @@
     return HorlogiumPlan.commit(itemSession, patches, asUndo).then(function (next) {
       itemSession = next;
       paintLanes();
+      return next;
     });
   }
 
@@ -329,10 +330,11 @@
   }
 
   function yearHref(plan) {
+    if (window.HorlogiumPlan) return HorlogiumPlan.pageHref("year.html");
     var params = new URLSearchParams();
     if (plan) params.set("plan", plan);
-    var mode = new URLSearchParams(location.search).get("mode");
-    if (mode) params.set("mode", mode);
+    var layout = document.documentElement.getAttribute("data-layout");
+    if (layout === "desktop" || layout === "mobile" || layout === "print") params.set("layout", layout);
     var q = params.toString();
     return "year.html" + (q ? "?" + q : "");
   }
@@ -431,57 +433,49 @@
 
   function shift(which) {
     if (!view || !view[which]) return;
-    var params = new URLSearchParams(location.search);
-    params.set("date", view[which]);
-    if (view.plan) params.set("plan", view.plan);
-    history.replaceState(null, "", "?" + params.toString());
+    if (window.HorlogiumPlan) {
+      history.replaceState(null, "", HorlogiumPlan.pageHref("today.html", view[which]));
+    } else {
+      var params = new URLSearchParams(location.search);
+      params.delete("mode");
+      params.delete("profile");
+      params.set("date", view[which]);
+      if (view.plan) params.set("plan", view.plan);
+      history.replaceState(null, "", "?" + params.toString());
+    }
     if (window.HorlogiumPlan) loadItems();
     else load();
   }
 
-  function applyMode(mode, writeUrl) {
-    var eink = mode === "eink";
-    document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
-    modeButton.textContent = eink ? "Paper" : "Eink";
-    modeButton.setAttribute("aria-pressed", eink ? "true" : "false");
-    if (writeUrl) {
-      var url = new URL(location.href);
-      url.searchParams.set("mode", eink ? "eink" : "paper");
-      history.replaceState(null, "", url);
-    }
-    if (view) yearLink.href = yearHref(view.plan);
-    if (itemSession) paintLanes();
-  }
-
   prevButton.addEventListener("click", function () { shift("previous"); });
   nextButton.addEventListener("click", function () { shift("next"); });
-  modeButton.addEventListener("click", function () {
-    modeLocked = true;
-    var next = document.documentElement.getAttribute("data-mode") === "eink" ? "paper" : "eink";
-    applyMode(next, true);
+  var profileButton = document.getElementById("profile-toggle") || modeButton;
+  if (profileButton) profileButton.addEventListener("click", function () {
+    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+    if (view) yearLink.href = yearHref(view.plan);
+    if (itemSession) paintLanes();
   });
 
-  var initial = new URLSearchParams(location.search).get("mode");
-  modeLocked = initial === "eink" || initial === "paper" || initial === "color";
-  applyMode(document.documentElement.getAttribute("data-mode"), false);
-  if (!modeLocked && window.matchMedia) {
-    var mq = window.matchMedia("(prefers-contrast: more), (monochrome)");
-    var onChange = function () {
-      if (!modeLocked) applyMode(mq.matches ? "eink" : "paper", false);
-    };
-    if (mq.addEventListener) mq.addEventListener("change", onChange);
+  if (window.HorlogiumLoad) {
+    HorlogiumLoad.watchLayout(function () {
+      if (itemSession) paintLanes();
+    });
+    HorlogiumLoad.syncProfileButton();
   }
 
   if (window.HorlogiumEdit && window.HorlogiumPlan) {
     HorlogiumEdit.watch(document.querySelector("main"), {
       item: function (id) {
         var items = (itemSession && (itemSession.allItems || itemSession.items)) || [];
-        for (var i = 0; i < items.length; i += 1) if (items[i].id === id) return items[i];
+        for (var i = 0; i < items.length; i += 1) if (String(items[i].id) === String(id)) return items[i];
         return null;
       },
       itemsOn: function (date) {
         var items = (itemSession && (itemSession.allItems || itemSession.items)) || [];
         return items.filter(function (item) { return item.start <= date && item.end >= date; });
+      },
+      items: function () {
+        return (itemSession && (itemSession.allItems || itemSession.items)) || [];
       },
       commit: commitItems,
       undoPatches: function () {

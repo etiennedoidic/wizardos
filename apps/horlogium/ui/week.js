@@ -20,7 +20,7 @@
   }
 
   function pageSize() {
-    if (document.documentElement.getAttribute("data-mode") !== "eink") return 0;
+    if (document.documentElement.getAttribute("data-profile") !== "eink") return 0;
     var rows = Math.floor((window.innerHeight - 460) / 240);
     return rows < 1 ? 1 : rows;
   }
@@ -70,6 +70,7 @@
     return HorlogiumPlan.commit(session, patches, asUndo).then(function (next) {
       session = next;
       paint();
+      return next;
     });
   }
 
@@ -80,12 +81,13 @@
   HorlogiumEdit.watch(document.querySelector("main"), {
     item: function (id) {
       var items = pool();
-      for (var i = 0; i < items.length; i += 1) if (items[i].id === id) return items[i];
+      for (var i = 0; i < items.length; i += 1) if (String(items[i].id) === String(id)) return items[i];
       return null;
     },
     itemsOn: function (date) {
       return pool().filter(function (item) { return item.start <= date && item.end >= date; });
     },
+    items: pool,
     commit: commit,
     undoPatches: function () {
       if (!session || !session.undo) return null;
@@ -97,10 +99,7 @@
 
   function shift(days) {
     var next = HorlogiumPlan.addDays(HorlogiumPlan.selectedDate(), days);
-    var params = new URLSearchParams(location.search);
-    params.set("date", HorlogiumPlan.iso(next));
-    params.set("plan", HorlogiumPlan.planId());
-    history.pushState(null, "", "?" + params.toString());
+    history.pushState(null, "", HorlogiumPlan.pageHref("week.html", HorlogiumPlan.iso(next)));
     page = 0;
     load();
   }
@@ -116,27 +115,17 @@
     paint();
   });
 
-  function applyMode(mode, writeUrl) {
-    var eink = mode === "eink";
-    document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
-    modeButton.textContent = eink ? "Paper" : "Eink";
-    modeButton.setAttribute("aria-pressed", eink ? "true" : "false");
-    if (writeUrl) {
-      var url = new URL(location.href);
-      url.searchParams.set("mode", eink ? "eink" : "paper");
-      history.replaceState(null, "", url);
-    }
+  var profileButton = document.getElementById("profile-toggle") || modeButton;
+  if (profileButton) profileButton.addEventListener("click", function () {
+    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
     if (session) paint();
-  }
-
-  modeButton.addEventListener("click", function () {
-    modeLocked = true;
-    var next = document.documentElement.getAttribute("data-mode") === "eink" ? "paper" : "eink";
-    applyMode(next, true);
   });
 
-  var initial = new URLSearchParams(location.search).get("mode");
-  modeLocked = initial === "eink" || initial === "paper" || initial === "color";
-  applyMode(document.documentElement.getAttribute("data-mode"), false);
+  if (window.HorlogiumLoad) {
+    HorlogiumLoad.watchLayout(function () {
+      if (session) paint();
+    });
+    HorlogiumLoad.syncProfileButton();
+  }
   load();
 })();

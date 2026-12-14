@@ -42,13 +42,18 @@ are Horlogium. Today stays at `today.html` (`day.html` redirects there).
 `GET /api/today` and the append-only oplog at
 `$WOS_DATA/horlogium/oplog.jsonl` still serve the daily checklist.
 
-Moving, reordering, and crossing off a plan item uses
-`GET /api/plan/items` and `PATCH /api/plan/items/{id}`.
-`core/plan_items.py` is a stand-in for Peon #3: it stores items in
-`$WOS_DATA/horlogium/items.json` and should be replaced when the real
-service is wired. If that API is missing, the pages use
-`fixtures/plan.json` and say the edits are not saved. See
-`apps/horlogium/ui/README.md`.
+Moving, reordering, and crossing off a plan item uses Peon #3's
+`GET /api/plan/items` and `PATCH /api/plan/items/{id}`. Horlogium does
+not register those routes. If that API is missing, the pages use
+`fixtures/plan.json`, `fixtures/plan.tsv`, and `fixtures/items.json`,
+and say the edits are not saved.
+
+The shell profile is `<html data-profile="phone|eink">`, stored at
+`localStorage` key `wos.profile`. `?profile=` overrides it and is saved.
+The old `?mode=eink` is a legacy alias for `data-profile="eink"`.
+Print, desktop, and mobile are a separate attribute,
+`data-layout="print|desktop|mobile"`. Links between views keep the
+layout and not the profile. See `apps/horlogium/ui/README.md`.
 
 ## Hosting without WizardOS
 

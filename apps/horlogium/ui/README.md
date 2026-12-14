@@ -18,8 +18,9 @@ row counts the types. Done is a strike-through plus the word Done.
 Every item has a grip (`⠇`) and a Move to… control. Drag uses pointer
 events, so a finger works as well as a mouse. Space or Enter picks an
 item up, the arrow keys move it, Enter drops it, and Escape cancels.
-The same text is announced in the live region. `?mode=eink` pages with
-Previous page and Next page instead of scrolling.
+The same text is announced in the live region. `data-profile="eink"`
+pages with Previous page and Next page instead of scrolling. The legacy
+query `?mode=eink` sets that profile.
 
 Print of the year sheet is one landscape page. The sheet is 262mm by
 188mm with a 5mm margin, which fits one Letter landscape page and one
@@ -128,24 +129,51 @@ Those label rules are `format_day`, `format_span`, `format_month_label`,
 and `plan_last_day` in `core/horlogium.py`. `year.js` copies
 them. The Python tests check a span that crosses the year end.
 
-`?mode=eink` is black on white, with no shadows and no gray fills.
-`?mode=paper` is the same ink on a screen. With no mode, the page
-follows `prefers-contrast: more` and `monochrome`. Print is one
-landscape page; the side list and the lane board stay off that page.
+`data-profile="eink"` is black on white, with no shadows, no gray fills,
+and no motion. `data-profile="phone"` is the same ink with large tap
+targets. The profile is read from `localStorage` key `wos.profile`.
+`?profile=phone` or `?profile=eink` overrides that value and writes it
+back. The old `?mode=eink` is a legacy alias for `data-profile="eink"`.
+Nothing is stored and no profile attribute is set when neither the
+query nor `wos.profile` names one. `prefers-contrast` does not choose
+the profile.
+
+`data-layout` is separate: `print`, `desktop`, or `mobile`. A narrow
+window (800px or less) is mobile unless `?layout=` says otherwise.
+Links between the year, the week, and the day keep `layout`, `date`,
+and `plan`. They do not copy the profile; the next page reads
+`wos.profile`. Print is one landscape page; the side list and the lane
+board stay off that page.
 
 ## Items
 
-Day, week, and year read `GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD`.
-A move, a reorder, a done mark, or undo sends `PATCH /api/plan/items/{id}`
-with any of `start`, `end`, `done`, and `rank`, then draws what the
-server returns. `core/plan_items.py` is a stand-in for Peon #3. It
-keeps the items in `$WOS_DATA/horlogium/items.json`. Replace that module
-when the real service is wired. The first GET does not write the file;
-the first PATCH copies the built plan into it.
+Day, week, and year read Peon #3's
+`GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD`. The page's `?plan=`
+is sent as `intake_id`. Horlogium does not register that route.
+A move, a reorder, a done mark, or undo sends
+`PATCH /api/plan/items/{id}` with any of `start`, `end`, `done`, and
+`rank`, plus `base_version` copied from the item's `version`. The page
+then draws what the server returns.
 
-If that API is missing, not JSON, or a network error, the pages fall
-back to `fixtures/plan.json` and `fixtures/plan.tsv`, show Sample data,
-and keep edits in memory. The label says those edits are not saved.
+A stale `base_version` is HTTP 409. The page reloads the range and says
+`Changed elsewhere, reloaded.` Dependency problems at that commit are a
+`conflicts` list of plain-text strings on a successful write. The page
+shows that text next to the item and leaves the item where the server
+put it. A non-JSON error body is shown as itself and the local move is
+not kept.
+
+If that API is a 404, not JSON, or a network error, the pages fall
+back to `fixtures/plan.json`, `fixtures/plan.tsv`, and
+`fixtures/items.json`, show Sample data, and keep edits in memory. The
+label says those edits are not saved. An empty `{items:[]}` is a real
+answer, not the fixture.
+
+A planning task (`type` `planning`, or the older word `plan`) that
+shares `intake_id` and `task_id` is one run: `Day 2 of 5` across the
+days, a dotted `Waiting for info` gap, and one move for every piece.
+Peon #3 items have no `scrolls` field. When `scrolls` is a number or a
+list the page uses it. Otherwise it reads the first integer next to the
+word `scroll` in `notes` or `source_note`.
 
 Over-full days are a plain-text note. The flagged item is the one that
 crosses the day's share of the 24 hour week, after ordering by the
@@ -167,8 +195,9 @@ The file is never rewritten. The host is `host` in `config.js` (empty
 means this page’s origin). No model is involved.
 
 `?plan=kit-2026` is the bundled fixture. `?date=YYYY-MM-DD` picks the
-day; without it the service uses the machine’s date. `?mode=eink` is
-black and white. Done is the word `Done` and a check mark, not a colour.
+day; without it the service uses the machine’s date. `?profile=eink`
+or the legacy `?mode=eink` is black and white and is stored as
+`wos.profile`. Done is the word `Done` and a check mark, not a colour.
 The row buttons are large enough to tap and work from the keyboard.
 Today and Year link to each other. The year sheet still asks
 `GET /api/plan/<id>.json` first. When that plan is not published

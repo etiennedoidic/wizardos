@@ -758,14 +758,23 @@
       end: item.end,
       hours: item.hours,
       h_per_week: item.h_per_week,
-      goal: item.goal,
+      goal: item.goal || item.list,
       goal_rank: item.goal_rank,
       category_rank: item.category_rank,
       rank: item.rank,
       done: item.done,
       depends_on: item.depends_on,
-      wait: item.waiting === true,
-      kind: item.waiting ? "wait" : ""
+      wait: item.wait === true || item.waiting === true,
+      kind: item.wait === true || item.waiting === true ? "wait" : "",
+      task_id: item.task_id,
+      version: item.version,
+      intake_id: item.intake_id,
+      notes: item.notes,
+      list: item.list,
+      source_note: item.source_note,
+      by: item.by,
+      scrolls: item.scrolls,
+      notice: item.notice
     };
   }
 
@@ -777,11 +786,13 @@
       unscheduled: planExtras.unscheduled,
       overload_weeks: planExtras.overload
     }));
-    boardSession = boardSession || {};
+    var previous = boardSession;
+    boardSession = previous || {};
     boardSession.items = items;
     boardSession.conflicts = conflicts;
     boardSession.sample = sample;
-    if (boardSession.sample) boardSession.allItems = items;
+    if (sample && previous && previous.allItems) boardSession.allItems = previous.allItems;
+    else if (sample) boardSession.allItems = items;
     render(model);
   }
 
@@ -835,7 +846,7 @@
         items: items,
         conflicts: conflicts,
         page: stackPage,
-        pageSize: document.documentElement.getAttribute("data-mode") === "eink" ? 1 : 0
+        pageSize: document.documentElement.getAttribute("data-profile") === "eink" ? 1 : 0
       });
       stackPage = info.page;
       var pageLabel = document.getElementById("page-label");
@@ -854,42 +865,19 @@
       if (!text && (conflicts || []).length) text = (conflicts || []).length + " days are over full.";
       conflictLine.textContent = text;
     }
+    if (window.HorlogiumBoard && HorlogiumBoard.markRuns) HorlogiumBoard.markRuns(yearEl, items);
     if (window.HorlogiumEdit) HorlogiumEdit.syncUndo(document.getElementById("undo"), boardSession);
     syncTodayLink();
   }
 
   function enrich(model, planId) {
-    if (!model.start || !window.HorlogiumLoad) return Promise.resolve();
+    if (!model.start || !window.HorlogiumPlan) return Promise.resolve();
     var from = iso(model.start);
     var to = iso(model.last);
     var id = planId || new URLSearchParams(location.search).get("plan") || "kit-2026";
-    return HorlogiumLoad.getItems(from, to, id).then(function (result) {
-      if (!result || result.state !== "ok") {
-        var local = boardItems(model);
-        boardSession = {
-          plan: id,
-          from: from,
-          to: to,
-          sample: true,
-          items: local,
-          allItems: local,
-          conflicts: HorlogiumPlan.dayConflicts(local, model.start, model.last),
-          undo: null
-        };
-        paintBoard(model);
-        return;
-      }
-      boardSession = {
-        plan: id,
-        from: from,
-        to: to,
-        sample: false,
-        items: result.body.items,
-        allItems: null,
-        conflicts: result.body.conflicts || [],
-        undo: null
-      };
-      drawItems(result.body.items, result.body.conflicts || [], false);
+    return HorlogiumPlan.loadRange(id, from, to).then(function (session) {
+      boardSession = session;
+      drawItems(session.items, session.conflicts, session.sample);
     });
   }
 
@@ -897,9 +885,14 @@
     if (!boardSession || !window.HorlogiumPlan) return Promise.resolve();
     return HorlogiumPlan.commit(boardSession, patches, asUndo).then(function (next) {
       var undo = next.undo;
+      var announce = next.announce;
+      var notices = next.notices;
       boardSession = next;
       boardSession.undo = undo;
+      boardSession.announce = announce;
+      boardSession.notices = notices;
       drawItems(next.items, next.conflicts, next.sample);
+      return boardSession;
     });
   }
 
@@ -1175,8 +1168,8 @@
       return;
     }
     if (params.get("plan")) kept.set("plan", params.get("plan"));
-    var mode = document.documentElement.getAttribute("data-mode");
-    if (mode === "eink" || mode === "paper") kept.set("mode", mode);
+    var layout = document.documentElement.getAttribute("data-layout");
+    if (layout === "desktop" || layout === "mobile" || layout === "print") kept.set("layout", layout);
     var q = kept.toString();
     link.href = "today.html" + (q ? "?" + q : "");
   }
@@ -1287,16 +1280,8 @@
     });
   }
 
-  function applyMode(mode, writeUrl) {
-    var eink = mode === "eink";
-    document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
-    modeButton.textContent = eink ? "Paper" : "Eink";
-    modeButton.setAttribute("aria-pressed", eink ? "true" : "false");
-    if (writeUrl) {
-      var url = new URL(location.href);
-      url.searchParams.set("mode", eink ? "eink" : "paper");
-      history.replaceState(null, "", url);
-    }
+  function applyProfile() {
+    if (window.HorlogiumLoad) HorlogiumLoad.syncProfileButton();
     syncTodayLink();
   }
 
@@ -1346,10 +1331,10 @@
     if (event.key === "Escape") unpin();
   });
 
-  modeButton.addEventListener("click", function () {
-    modeLocked = true;
-    var next = document.documentElement.getAttribute("data-mode") === "eink" ? "paper" : "eink";
-    applyMode(next, true);
+  var profileButton = document.getElementById("profile-toggle") || document.getElementById("mode-toggle");
+  if (profileButton) profileButton.addEventListener("click", function () {
+    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+    applyProfile();
     if (shownModel) paintBoard(shownModel);
   });
 
@@ -1368,12 +1353,15 @@
     HorlogiumEdit.watch(document.body, {
       item: function (id) {
         var pool = (boardSession && (boardSession.allItems || boardSession.items)) || [];
-        for (var i = 0; i < pool.length; i += 1) if (pool[i].id === id) return pool[i];
+        for (var i = 0; i < pool.length; i += 1) if (String(pool[i].id) === String(id)) return pool[i];
         return null;
       },
       itemsOn: function (date) {
         var pool = (boardSession && (boardSession.allItems || boardSession.items)) || [];
         return pool.filter(function (item) { return item.start <= date && item.end >= date; });
+      },
+      items: function () {
+        return (boardSession && (boardSession.allItems || boardSession.items)) || [];
       },
       commit: commitBoard,
       undoPatches: function () {
@@ -1389,16 +1377,13 @@
     window.print();
   });
 
-  var initial = new URLSearchParams(location.search).get("mode");
-  modeLocked = initial === "eink" || initial === "paper" || initial === "color";
-  applyMode(document.documentElement.getAttribute("data-mode"), false);
-  if (!modeLocked && window.matchMedia) {
-    var mq = window.matchMedia("(prefers-contrast: more), (monochrome)");
-    var onChange = function () {
-      if (!modeLocked) applyMode(mq.matches ? "eink" : "paper", false);
-    };
-    if (mq.addEventListener) mq.addEventListener("change", onChange);
+  if (window.HorlogiumLoad) {
+    HorlogiumLoad.watchLayout(function () {
+      if (shownModel) paintBoard(shownModel);
+    });
+    HorlogiumLoad.syncProfileButton();
   }
+  applyProfile();
 
   window.Horlogium = {
     setPlan: setPlan,

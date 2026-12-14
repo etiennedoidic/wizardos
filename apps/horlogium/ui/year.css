@@ -13,7 +13,7 @@
   --slip: #fff;
 }
 
-html[data-mode="eink"] {
+html[data-profile="eink"] {
   --ink: #000;
   --paper: #fff;
   --desk: #fff;
@@ -45,7 +45,7 @@ body {
   line-height: 1.35;
 }
 
-html[data-mode="paper"] body {
+html[data-profile="phone"] body {
   background-image: none;
 }
 
@@ -60,7 +60,7 @@ html[data-mode="paper"] body {
   overflow-x: auto;
 }
 
-html[data-mode="eink"] .sheet {
+html[data-profile="eink"] .sheet {
   box-shadow: none;
 }
 
@@ -230,16 +230,14 @@ h1 {
   border-right-color: var(--line-strong);
 }
 
-html[data-mode="paper"] .day.is-before,
-html[data-mode="paper"] .day.is-beyond,
-html:not([data-mode]) .day.is-before,
-html:not([data-mode]) .day.is-beyond {
+.day.is-before,
+.day.is-beyond {
   background-image: repeating-linear-gradient(
     -45deg,
-    transparent,
-    transparent 4px,
-    rgba(28, 22, 18, 0.045) 4px,
-    rgba(28, 22, 18, 0.045) 5px
+    #fff,
+    #fff 4px,
+    #000 4px,
+    #000 5px
   );
 }
 
@@ -421,17 +419,17 @@ html:not([data-mode]) .day.is-beyond {
 }
 .hatch-7 { --hatch: repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 5px); }
 
-html[data-mode="eink"] .bar,
-html[data-mode="eink"] .mark,
-html[data-mode="eink"] .swatch {
+html[data-profile="eink"] .bar,
+html[data-profile="eink"] .mark,
+html[data-profile="eink"] .swatch {
   background-color: #fff;
   background-image: var(--hatch);
   color: #000;
   border-color: #000;
 }
 
-html[data-mode="eink"] .dow span:nth-child(7n+6),
-html[data-mode="eink"] .dow span:nth-child(7n+7) {
+html[data-profile="eink"] .dow span:nth-child(7n+6),
+html[data-profile="eink"] .dow span:nth-child(7n+7) {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -562,7 +560,7 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
 }
 
 @media (prefers-contrast: more), (monochrome) {
-  html:not([data-mode="paper"]) {
+  html[data-profile="eink"] {
     --ink: #000;
     --paper: #fff;
     --desk: #fff;
@@ -574,30 +572,30 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
     --slip: #fff;
   }
 
-  html:not([data-mode="paper"]) body {
+  html[data-profile="eink"] body {
     background-image: none;
   }
 
-  html:not([data-mode="paper"]) .sheet {
+  html[data-profile="eink"] .sheet {
     box-shadow: none;
   }
 
-  html:not([data-mode="paper"]) .bar,
-  html:not([data-mode="paper"]) .mark,
-  html:not([data-mode="paper"]) .swatch {
+  html[data-profile="eink"] .bar,
+  html[data-profile="eink"] .mark,
+  html[data-profile="eink"] .swatch {
     background-color: #fff;
     background-image: none;
     color: #000;
     border-color: #000;
   }
 
-  html:not([data-mode="paper"]) .day.is-before,
-  html:not([data-mode="paper"]) .day.is-beyond {
+  html[data-profile="eink"] .day.is-before,
+  html[data-profile="eink"] .day.is-beyond {
     background-image: none;
   }
 
-  html:not([data-mode="paper"]) .dow span:nth-child(7n+6),
-  html:not([data-mode="paper"]) .dow span:nth-child(7n+7) {
+  html[data-profile="eink"] .dow span:nth-child(7n+6),
+  html[data-profile="eink"] .dow span:nth-child(7n+7) {
     text-decoration: underline;
     text-underline-offset: 0.18em;
   }

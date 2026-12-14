@@ -12,10 +12,10 @@
   ];
 
   function typeOf(item) {
-    if (item.waiting) return "wait";
+    if (item.waiting || item.wait === true) return "wait";
     var type = String(item.type || "").trim().toLowerCase();
     if (type === "wait") return "wait";
-    if (type === "planning") return "plan";
+    if (type === "planning" || type === "plan") return "plan";
     if (type === "sprint") return "sprint";
     if (type === "recurring") return "repeat";
     return "task";
@@ -74,7 +74,49 @@
     return ids;
   }
 
-  function itemNode(item, date, conflicts) {
+  function runMap(items) {
+    var map = {};
+    if (!global.HorlogiumPlan || !global.HorlogiumPlan.planningRuns) return map;
+    global.HorlogiumPlan.planningRuns(items).forEach(function (run) {
+      run.days.forEach(function (day) {
+        if (!map[day.date]) map[day.date] = [];
+        map[day.date].push({ run: run, day: day });
+      });
+    });
+    return map;
+  }
+
+  function inLane(run, lane) {
+    for (var i = 0; i < run.pieces.length; i += 1) {
+      if (String(run.pieces[i].category || "") === String(lane.item.category || "")) return true;
+    }
+    return false;
+  }
+
+  function dayMark(marks, item) {
+    for (var i = 0; i < marks.length; i += 1) {
+      if (String(marks[i].day.item_id) === String(item.id)) return marks[i];
+    }
+    return null;
+  }
+
+  function paintRun(cell, marks) {
+    marks.forEach(function (mark) {
+      cell.classList.add(mark.day.role === "wait" ? "run-wait" : "run-session");
+      if (mark.day.edge === "start" || mark.day.edge === "both") cell.classList.add("run-start");
+      if (mark.day.edge === "end" || mark.day.edge === "both") cell.classList.add("run-end");
+    });
+  }
+
+  function runLabel(mark) {
+    var text = mark.day.label;
+    if (mark.day.role === "session" && mark.day.index === 1 && mark.run.scrolls != null) {
+      text += " · " + mark.run.scrolls + (mark.run.scrolls === 1 ? " scroll" : " scrolls");
+    }
+    return text;
+  }
+
+  function itemNode(item, date, conflicts, mark) {
     var kind = typeOf(item);
     var art = document.createElement("article");
     art.className = "item kind-" + kind + (item.done ? " is-done" : "");
@@ -114,6 +156,19 @@
     meta.className = "meta";
     meta.textContent = global.HorlogiumPlan.itemMeta(item);
     main.appendChild(meta);
+    if (mark) {
+      var run = document.createElement("p");
+      run.className = "run-label";
+      run.textContent = runLabel(mark);
+      main.appendChild(run);
+    }
+    if (item.notice) {
+      var note = document.createElement("p");
+      note.className = "item-note";
+      note.setAttribute("aria-live", "polite");
+      note.textContent = item.notice;
+      main.appendChild(note);
+    }
     art.appendChild(main);
 
     var actions = document.createElement("div");
@@ -174,6 +229,7 @@
     var days = opts.days || [];
     root.style.setProperty("--days", String(Math.max(days.length, 1)));
     var items = opts.items || [];
+    var runs = runMap(items);
     var lanes = lanesFor(items);
     var pageSize = opts.pageSize || 0;
     var pages = pageSize ? Math.max(1, Math.ceil(lanes.length / pageSize)) : 1;
@@ -236,9 +292,17 @@
         cell.className = "cell";
         cell.dataset.drop = date;
         if (opts.selected && opts.selected === date) cell.classList.add("is-selected");
+        var marks = (runs[date] || []).filter(function (mark) { return inLane(mark.run, lane); });
+        paintRun(cell, marks);
         covering(lane.items, date).forEach(function (item) {
-          cell.appendChild(itemNode(item, date, opts.conflicts));
+          cell.appendChild(itemNode(item, date, opts.conflicts, dayMark(marks, item)));
         });
+        if (!cell.querySelector(".item") && marks.length) {
+          var gap = document.createElement("p");
+          gap.className = "run-label";
+          gap.textContent = runLabel(marks[0]);
+          cell.appendChild(gap);
+        }
         grid.appendChild(cell);
       });
       section.appendChild(grid);
@@ -288,8 +352,10 @@
         tally.textContent = countText(countsFor(lane.items));
         title.appendChild(tally);
         block.appendChild(title);
+        var runs = runMap(opts.items || []);
         lane.items.slice().sort(global.HorlogiumPlan.compareItems).forEach(function (item) {
-          block.appendChild(itemNode(item, item.start, opts.conflicts));
+          var marks = (runs[item.start] || []).filter(function (mark) { return inLane(mark.run, lane); });
+          block.appendChild(itemNode(item, item.start, opts.conflicts, dayMark(marks, item)));
         });
         section.appendChild(block);
       });
@@ -304,10 +370,24 @@
     return { groups: groups.length, pages: pages, page: page };
   }
 
+  function markRuns(root, items) {
+    if (!root) return;
+    root.querySelectorAll(".day").forEach(function (cell) {
+      cell.classList.remove("run-session", "run-wait", "run-start", "run-end");
+    });
+    var runs = runMap(items);
+    Object.keys(runs).forEach(function (date) {
+      var cell = root.querySelector('.day[data-date="' + date + '"]');
+      if (!cell) return;
+      paintRun(cell, runs[date]);
+    });
+  }
+
   global.HorlogiumBoard = {
     typeOf: typeOf,
     renderLegend: renderLegend,
     renderLanes: renderLanes,
-    renderStack: renderStack
+    renderStack: renderStack,
+    markRuns: markRuns
   };
 })(window);

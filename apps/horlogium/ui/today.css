@@ -10,7 +10,7 @@
   --muted: #000;
 }
 
-html[data-mode="eink"] {
+html[data-profile="eink"] {
   --ink: #000;
   --paper: #fff;
   --desk: #fff;
@@ -47,7 +47,7 @@ body {
   border: 1px solid var(--line-strong);
 }
 
-html[data-mode="eink"] .sheet {
+html[data-profile="eink"] .sheet {
   border-width: 2px;
 }
 
@@ -231,7 +231,7 @@ h1 {
 }
 
 @media (prefers-contrast: more), (monochrome) {
-  html:not([data-mode="paper"]) {
+  html[data-profile="eink"] {
     --ink: #000;
     --paper: #fff;
     --desk: #fff;
