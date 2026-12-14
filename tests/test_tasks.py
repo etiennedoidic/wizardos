@@ -32,7 +32,7 @@ class PlanStoreTests(unittest.TestCase):
             self.store.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1
         )
         self.assertEqual(
-            self.store.conn.execute("PRAGMA user_version").fetchone()[0], 1
+            self.store.conn.execute("PRAGMA user_version").fetchone()[0], 2
         )
         indexes = {
             row[0]

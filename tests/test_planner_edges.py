@@ -481,12 +481,12 @@ class LinkedPlanningTests(unittest.TestCase):
         result = _plan(tasks, horizon_end="2026-01-31")
         rows = _by_id(result)
         self.assertEqual(rows[1][0].start, INTAKE)
-        self.assertEqual(rows[1][0].end, INTAKE)
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[3][0].start, "2026-01-06")
-        self.assertEqual(rows[4][0].start, "2026-01-10")
-        self.assertEqual(rows[4][0].end, "2026-01-13")
-        self.assertTrue(all(rows[1][0].end < rows[task_id][0].start for task_id in (2, 3, 4)))
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[3][0].start, "2026-01-10")
+        self.assertEqual(rows[4][0].start, "2026-01-14")
+        self.assertEqual(rows[4][0].end, "2026-01-17")
+        self.assertTrue(all(rows[1][-1].end < rows[task_id][0].start for task_id in (2, 3, 4)))
         coverage = _sprint_days(result)
         self.assertTrue(all(count <= 2 for count in coverage.values()))
         self.assertNotIn(date(2026, 1, 5), coverage)
@@ -519,11 +519,11 @@ class LinkedPlanningTests(unittest.TestCase):
             ]
         )
         rows = _by_id(result)
-        self.assertEqual(rows[1][0].end, INTAKE)
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[3][0].start, "2026-01-06")
-        self.assertEqual(rows[2][0].end, "2026-01-07")
-        self.assertEqual(rows[3][0].end, "2026-01-07")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[3][0].start, "2026-01-10")
+        self.assertEqual(rows[2][0].end, "2026-01-11")
+        self.assertEqual(rows[3][0].end, "2026-01-11")
 
     def test_an_unscheduled_planning_task_blocks_every_linked_sprint(self) -> None:
         result = _plan(
@@ -558,7 +558,7 @@ class LinkedPlanningTests(unittest.TestCase):
     def test_only_the_missing_planning_task_is_named(self) -> None:
         result = _plan(
             [
-                _task(id=1, title="Huge", type="planning", est_minutes=100 * 480),
+                _task(id=1, title="Huge", type="planning", est_minutes=100 * 480, session_hours=9),
                 _task(
                     id=2,
                     title="Checklist",
@@ -581,7 +581,7 @@ class LinkedPlanningTests(unittest.TestCase):
         self.assertIn(2, rows)
         self.assertNotIn(3, rows)
         reasons = {row.task_id: row.reason for row in result.unscheduled}
-        self.assertEqual(reasons[1], "insufficient capacity before horizon")
+        self.assertEqual(reasons[1], "session_hours out of range")
         self.assertEqual(reasons[3], "planning task 1 was not scheduled")
 
 
@@ -629,9 +629,9 @@ class ParentLinkTests(unittest.TestCase):
             ]
         )
         rows = _by_id(result)
-        self.assertEqual(rows[1][0].end, INTAKE)
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[2][0].end, "2026-01-07")
+        self.assertEqual(rows[1][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[2][0].end, "2026-01-11")
 
     def test_missing_parent_does_not_gate_a_sprint(self) -> None:
         result = _plan(

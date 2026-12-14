@@ -30,7 +30,7 @@ QUERY = (
     "&blocked_dates=2026-01-07,2026-01-21"
     "&dtstamp=20260115T120000Z"
 )
-HEADER = "id\ttitle\tcategory\ttype\tstart\tend\th_per_week\test_source\tgoal\tdepends_on\tcost\tsource_note\twait"
+HEADER = "id\ttitle\tcategory\ttype\tstart\tend\th_per_week\test_source\tgoal\tdepends_on\tcost\tsource_note\twait\trefs"
 
 
 def build_kit_store() -> Store:
@@ -190,17 +190,8 @@ class KitExportTests(unittest.TestCase):
         self.assertEqual(body, (FIXTURES / "kit-2026.json").read_bytes())
         payload = json.loads(body)
         self.assertEqual(list(payload), ["rows", "overload_weeks", "unscheduled"])
-        self.assertEqual(len(payload["rows"]), 20)
-        self.assertEqual(
-            payload["overload_weeks"],
-            [
-                {
-                    "iso_week": "2026-W02",
-                    "demand_hours": 31.0,
-                    "capacity_hours": 24.0,
-                }
-            ],
-        )
+        self.assertEqual(len(payload["rows"]), 28)
+        self.assertEqual(payload["overload_weeks"], [])
         reasons = {row["task_id"]: row["reason"] for row in payload["unscheduled"]}
         self.assertEqual(
             reasons,
@@ -214,15 +205,30 @@ class KitExportTests(unittest.TestCase):
         self.assertNotIn("Do not export", titles)
         self.assertNotIn("Too big", titles)
         sprint = next(row for row in payload["rows"] if row["task_id"] == 2)
-        self.assertEqual(sprint["start"], "2026-01-06")
-        self.assertEqual(sprint["end"], "2026-01-09")
+        self.assertEqual(sprint["start"], "2026-01-11")
+        self.assertEqual(sprint["end"], "2026-01-13")
         self.assertEqual(sprint["hours"], 24.0)
-        outline = next(row for row in payload["rows"] if row["task_id"] == 1)
-        self.assertEqual(outline["start"], "2026-01-05")
-        self.assertEqual(outline["end"], "2026-01-05")
+        outline_rows = [row for row in payload["rows"] if row["task_id"] == 1]
+        self.assertEqual(len(outline_rows), 5)
+        self.assertEqual(outline_rows[0]["start"], "2026-01-05")
+        self.assertEqual(outline_rows[-1]["end"], "2026-01-10")
+        self.assertTrue(
+            all(
+                row["hours"] == 1.5
+                and row["refs"] == []
+                and row["category_rank"] == 1
+                and row["goal_rank"] == 1
+                and row["depends_on"] == []
+                for row in outline_rows
+            )
+        )
+        review = next(row for row in payload["rows"] if row["title"] == "Monday review")
+        self.assertEqual(review["category_rank"], 2)
+        self.assertEqual(review["goal_rank"], 1)
+        self.assertEqual(review["depends_on"], [])
         blurb = next(row for row in payload["rows"] if row["task_id"] == 6)
-        self.assertEqual(blurb["start"], "2026-01-12")
-        self.assertEqual(blurb["end"], "2026-01-12")
+        self.assertEqual(blurb["start"], "2026-01-14")
+        self.assertEqual(blurb["end"], "2026-01-14")
 
     def test_tsv_matches_the_fixture(self) -> None:
         body = render_tsv(self.plan)
@@ -233,35 +239,35 @@ class KitExportTests(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines[0], HEADER)
         self.assertEqual(lines[0].split("\t"), list(TSV_COLUMNS))
-        self.assertEqual(len(lines), 21)
+        self.assertEqual(len(lines), 29)
         for line in lines:
             self.assertEqual(line.count("\t"), len(TSV_COLUMNS) - 1)
         self.assertIn(
-            "4\tMonday review\tHealth\trecurring\t2026-01-05\t2026-01-05\t1\tfixture\tStay loose\t\t\t\tfalse",
+            "4\tMonday review\tHealth\trecurring\t2026-01-05\t2026-01-05\t1\tfixture\tStay loose\t\t\t\tfalse\t",
             lines,
         )
         self.assertIn(
-            "1\tOutline the kit\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t4\tfixture\tShip the kit\t\t2000\talpha\\tbeta\\ncafé, extra\tfalse",
+            "1\tOutline the kit\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t1.5\tfixture\tShip the kit\t\t2000\talpha\\tbeta\\ncafé, extra\tfalse\t",
             lines,
         )
         self.assertIn(
-            "2\tBuild, phase; one\tWorkshop\tsprint\t2026-01-06\t2026-01-09\t24\tfixture\tShip the kit\t1,3\t2000\tsynth\\\\kit\tfalse",
+            "2\tBuild, phase; one\tWorkshop\tsprint\t2026-01-11\t2026-01-13\t12\tfixture\tShip the kit\t1,3\t2000\tsynth\\\\kit\tfalse\t",
             lines,
         )
         self.assertIn(
-            "3\tChecklist\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t2\tfixture\tShip the kit\t2\t2000\t\tfalse",
+            "3\tChecklist\tWorkshop\tplanning\t2026-01-05\t2026-01-05\t1.5\tfixture\tShip the kit\t2\t2000\t\tfalse\t",
             lines,
         )
         self.assertIn(
-            "6\tWrite the blurb\tWorkshop\twork\t2026-01-12\t2026-01-12\t3\tfixture\tShip the kit\t2\t2000\tplain\tfalse",
+            "6\tWrite the blurb\tWorkshop\twork\t2026-01-14\t2026-01-14\t3\tfixture\tShip the kit\t2\t2000\tplain\tfalse\t",
             lines,
         )
         self.assertIn(
-            "7\tCafé ping\tHealth\trecurring\t2026-01-14\t2026-01-14\t0.5\tfixture\tStay loose\t\t\t\tfalse",
+            "7\tCafé ping\tHealth\trecurring\t2026-01-14\t2026-01-14\t0.5\tfixture\tStay loose\t\t\t\tfalse\t",
             lines,
         )
         self.assertIn(
-            "5\tMonth end\tHealth\trecurring\t2026-01-31\t2026-01-31\t1.5\tfixture\tStay loose\t\t\t\tfalse",
+            "5\tMonth end\tHealth\trecurring\t2026-01-31\t2026-01-31\t1.5\tfixture\tStay loose\t\t\t\tfalse\t",
             lines,
         )
         self.assertNotIn("Do not export", text)
@@ -299,8 +305,8 @@ class KitExportTests(unittest.TestCase):
         self.assertTrue(all(line == "DTSTAMP:20260115T120000Z" for line in logical if line.startswith("DTSTAMP:")))
         joined = "\n".join(logical)
         self.assertIn("SUMMARY:Build\\, phase\\; one", joined)
-        self.assertIn("DTSTART;VALUE=DATE:20260106", joined)
-        self.assertIn("DTEND;VALUE=DATE:20260110", joined)
+        self.assertIn("DTSTART;VALUE=DATE:20260111", joined)
+        self.assertIn("DTEND;VALUE=DATE:20260114", joined)
         self.assertIn("RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20260223", joined)
         self.assertIn("RRULE:FREQ=WEEKLY;BYDAY=WE;UNTIL=20260225", joined)
         self.assertIn("EXDATE;VALUE=DATE:20260121", joined)
@@ -871,14 +877,14 @@ class WaitExportTests(unittest.TestCase):
         assert isinstance(tsv["body"], bytes)
         text = tsv["body"].decode("utf-8")
         header = text.splitlines()[0].split("\t")
-        self.assertEqual(header[-1], "wait")
+        self.assertEqual(header[-1], "refs")
         self.assertEqual(header, list(TSV_COLUMNS))
         wait_line = next(line for line in text.splitlines() if line.startswith(f"{waiting.id}\t"))
         cells = wait_line.split("\t")
         self.assertEqual(cells[header.index("type")], "wait")
         self.assertEqual(cells[header.index("wait")], "true")
         self.assertEqual(cells[header.index("h_per_week")], "0")
-        self.assertTrue(any(line.endswith("\tfalse") for line in text.splitlines()[1:]))
+        self.assertTrue(any(line.endswith("\tfalse\t") for line in text.splitlines()[1:]))
 
         ics = _invoke(router, "GET", f"/api/plan/keys.ics?{query}", config)
         assert isinstance(ics["body"], bytes)

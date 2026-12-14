@@ -169,10 +169,10 @@ class KeyboardSprintTests(unittest.TestCase):
             ]
         )
         rows = _by_id(result)
-        self.assertEqual(rows[8][0].end, "2026-01-05")
-        self.assertEqual(rows[2][0].start, "2026-01-06")
-        self.assertEqual(rows[3][0].start, "2026-01-07")
-        self.assertLess(rows[8][0].end, rows[2][0].start)
+        self.assertEqual(rows[8][-1].end, "2026-01-09")
+        self.assertEqual(rows[2][0].start, "2026-01-10")
+        self.assertEqual(rows[3][0].start, "2026-01-11")
+        self.assertLess(rows[8][-1].end, rows[2][0].start)
         self.assertLess(rows[2][0].end, rows[3][0].start)
 
     def test_a_parent_cycle_is_plain_text(self) -> None:

@@ -18,7 +18,15 @@ JSON
 ----
 ``render_json`` is ``PlanResult.to_json()``: ``rows``, ``overload_weeks``,
 and ``unscheduled``. One JSON row per scheduled planner row. A recurring
-task has one row per occurrence.
+task has one row per occurrence. Each row also carries ``category_rank``
+(1 is the first category in the plan), ``goal_rank`` (1 is the first goal
+in that category), and ``depends_on`` (task ids, ``[]`` when none).
+
+On the dev server the same route reads the plan items
+``POST /api/plan/generate`` stored. The file id is that response's
+``id`` (``plan-<intake id>``, for example ``plan-house.json``). This
+module is the only one that registers the route. An id that is not a
+generated dev plan and not a store plan is 404 ``unknown plan``.
 
 TSV
 ---
@@ -27,9 +35,9 @@ planner row, in the planner's row order. Unscheduled tasks are omitted
 (they are in the JSON). The header is exactly::
 
     id, title, category, type, start, end, h_per_week, est_source,
-    goal, depends_on, cost, source_note, wait
+    goal, depends_on, cost, source_note, wait, refs
 
-separated by tab characters. ``wait`` is the last column. The earlier
+separated by tab characters. ``refs`` is the last column. The earlier
 columns stay in this order.
 
 ================  ============================================================
@@ -68,9 +76,10 @@ Column            Meaning
                   (leading ``-`` if negative). Mixed currencies are
                   ``amount CODE`` pairs, comma-separated, sorted by code.
 ``source_note``   Stored ``source_note``, or empty.
-``wait``          ``true`` when the row is a wait (``kind`` ``wait``),
-                  otherwise ``false``. A wait occupies calendar days and
-                  adds no hours.
+``wait``          ``true`` when the row is a wait (``kind`` ``wait``, or a
+                  planning task's ``wait_for`` gap), otherwise ``false``.
+                  A wait occupies calendar days and adds no hours.
+``refs``          Comma-separated note ids linked to the task, or empty.
 ================  ============================================================
 
 Tabs, newlines, and backslashes inside a value are escaped so a row stays
@@ -183,6 +192,7 @@ from core.planner import (
     PLAN_LATER_TITLE,
     PlanResult,
     PlannerError,
+    ScheduledRow,
     _Recur,
     _parse_recur,
     plan,
@@ -208,6 +218,7 @@ TSV_COLUMNS: tuple[str, ...] = (
     "cost",
     "source_note",
     "wait",
+    "refs",
 )
 _TSV_HEADER = "\t".join(TSV_COLUMNS)
 
@@ -235,6 +246,7 @@ class TaskMeta:
     depends_on: tuple[int, ...]
     cost: str
     uses_recur_rule: bool = False
+    refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,7 +313,24 @@ def schedule_plan(
         if intake_date is None
         else intake_date
     )
-    payloads = [_task_payload(row) for row in tasks]
+    category_rank = {
+        row.id: index
+        for index, row in enumerate(
+            sorted(categories, key=lambda item: (item.sort_order, item.id)),
+            start=1,
+        )
+    }
+    goals_by_category: dict[int, list[Any]] = {}
+    for goal in goals:
+        goals_by_category.setdefault(goal.category_id, []).append(goal)
+    goal_list_rank: dict[int, int] = {}
+    for rows in goals_by_category.values():
+        for index, goal in enumerate(sorted(rows, key=lambda item: item.id), start=1):
+            goal_list_rank[goal.id] = index
+    payloads = [
+        _task_payload(row, category_rank=category_rank, goal_list_rank=goal_list_rank)
+        for row in tasks
+    ]
     result = plan(
         payloads,
         intake_date=intake,
@@ -349,6 +378,7 @@ def render_tsv(scheduled: ScheduledPlan) -> bytes:
             meta.cost,
             meta.source_note,
             "true" if row.wait else "false",
+            ",".join(meta.refs),
         )
         lines.append("\t".join(_escape_tsv(value) for value in values))
     return ("\n".join(lines) + "\n").encode("utf-8")
@@ -387,7 +417,18 @@ def recur_to_rrule(text: str | None) -> str | None:
     return _rrule_body(rule)
 
 
-def _task_payload(task: Task) -> dict[str, Any]:
+def _task_payload(
+    task: Task,
+    *,
+    category_rank: Mapping[int, int] | None = None,
+    goal_list_rank: Mapping[int, int] | None = None,
+) -> dict[str, Any]:
+    cat_rank = 0
+    if category_rank is not None and task.category_id is not None:
+        cat_rank = category_rank.get(task.category_id, 0)
+    list_rank = 0
+    if goal_list_rank is not None and task.goal_id is not None:
+        list_rank = goal_list_rank.get(task.goal_id, 0)
     return {
         "id": task.id,
         "title": task.title,
@@ -406,6 +447,12 @@ def _task_payload(task: Task) -> dict[str, Any]:
         "wait_text": task.wait_text,
         "goal_rank": task.goal_rank,
         "plan_later": task.plan_later,
+        "session_hours": task.session_hours,
+        "span_days": task.span_days,
+        "wait_for": task.wait_for,
+        "refs": list(task.refs),
+        "category_rank": cat_rank,
+        "list_rank": list_rank,
     }
 
 
@@ -436,6 +483,7 @@ def _task_meta(
         depends_on=_depends_on(task, by_id),
         cost=_cost(task, purchases),
         uses_recur_rule=bool(task.recur_rule),
+        refs=tuple(task.refs),
     )
 
 
@@ -463,6 +511,7 @@ def _with_plan_later(
             depends_on=tuple(sorted(set(step.depends_on) | {placeholder_id})),
             cost=step.cost,
             uses_recur_rule=step.uses_recur_rule,
+            refs=step.refs,
         )
         merged[placeholder_id] = TaskMeta(
             id=placeholder_id,
@@ -471,10 +520,11 @@ def _with_plan_later(
             category=step.category,
             goal=step.goal,
             est_source=PLAN_LATER_SOURCE,
-            source_note="",
+            source_note=step.source_note,
             recur=None,
             depends_on=(),
             cost="",
+            refs=step.refs,
         )
     return merged
 
@@ -588,19 +638,23 @@ class _Event:
     notes: str
     occurrences: tuple[date, ...]
     wait: bool = False
+    uid_suffix: str = ""
 
 
 def _events(scheduled: ScheduledPlan) -> list[_Event]:
-    grouped: dict[int, list[Any]] = {}
+    grouped: dict[tuple[int, bool], list[Any]] = {}
     for row in scheduled.result.rows:
-        grouped.setdefault(row.task_id, []).append(row)
+        grouped.setdefault((row.task_id, bool(row.wait)), []).append(row)
+    waiting_ids = {task_id for task_id, waiting in grouped if waiting}
+    working_ids = {task_id for task_id, waiting in grouped if not waiting}
+    mixed = waiting_ids & working_ids
     events: list[_Event] = []
-    for task_id, rows in grouped.items():
+    for (task_id, waiting), rows in grouped.items():
         meta = scheduled.tasks[task_id]
         occurrences = tuple(date.fromisoformat(row.start) for row in rows)
         notes = next((row.notes for row in rows if row.notes), "")
-        waiting = any(row.wait for row in rows)
-        if meta.type == "recurring":
+        suffix = "-wait" if waiting and task_id in mixed else ""
+        if meta.type == "recurring" and not waiting:
             events.append(
                 _Event(
                     task_id=task_id,
@@ -609,7 +663,8 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                     hours=rows[0].hours,
                     notes=notes,
                     occurrences=occurrences,
-                    wait=waiting,
+                    wait=False,
+                    uid_suffix=suffix,
                 )
             )
         else:
@@ -622,9 +677,10 @@ def _events(scheduled: ScheduledPlan) -> list[_Event]:
                     notes=notes,
                     occurrences=(),
                     wait=waiting,
+                    uid_suffix=suffix,
                 )
             )
-    events.sort(key=lambda item: (item.start, item.task_id))
+    events.sort(key=lambda item: (item.start, item.task_id, item.wait))
     return events
 
 
@@ -633,7 +689,7 @@ def _event_lines(scheduled: ScheduledPlan, event: _Event, stamp: str) -> list[st
     summary = "Waiting" if event.wait else meta.title
     lines = [
         "BEGIN:VEVENT",
-        f"UID:{_uid(scheduled.plan_id, event.task_id)}",
+        f"UID:{_uid(scheduled.plan_id, event.task_id, suffix=event.uid_suffix)}",
         f"DTSTAMP:{stamp}",
         f"DTSTART;VALUE=DATE:{_ics_date(event.start)}",
         f"DTEND;VALUE=DATE:{_ics_date(event.end + timedelta(days=1))}",
@@ -687,14 +743,16 @@ def _description(meta: TaskMeta, event: _Event) -> str:
         parts.append(f"notes: {event.notes}")
     if meta.source_note:
         parts.append(f"source_note: {meta.source_note}")
+    if meta.refs:
+        parts.append("refs: " + ",".join(meta.refs))
     return " | ".join(parts)
 
 
-def _uid(plan_id: str, task_id: int) -> str:
+def _uid(plan_id: str, task_id: int, suffix: str = "") -> str:
     token = _UID_SAFE.sub("-", plan_id).strip("-")
     if not token:
         token = "plan"
-    return f"{token}-task-{task_id}@wizardos"
+    return f"{token}-task-{task_id}{suffix}@wizardos"
 
 
 def _ics_date(value: date) -> str:
@@ -873,19 +931,25 @@ def _handle_plan(request: Any) -> Any:
     if split is None:
         return _text(404, b"not found\n")
     plan_id, extension = split
-    store = _store_from(request)
-    if store is None:
-        return _text(500, b"plan store is not configured\n")
+    query = _query_lists(getattr(request, "query", None) or {})
     try:
-        options = _options(_query_lists(getattr(request, "query", None) or {}))
-        scheduled = schedule_plan(store, plan_id, **options["schedule"])
+        scheduled = _scheduled_dev_plan(request, plan_id)
+        if scheduled is None:
+            store = _store_from(request)
+            if store is None:
+                return _text(500, b"plan store is not configured\n")
+            options = _options(query)
+            scheduled = schedule_plan(store, plan_id, **options["schedule"])
+            dtstamp = options["dtstamp"]
+        else:
+            dtstamp = _dtstamp(_one(query, "dtstamp")) if "dtstamp" in query else None
     except (PlannerError, PlanExportError, ValueError) as exc:
         return _text(400, f"bad request: {exc}\n")
     if scheduled is None:
         return _text(404, b"unknown plan\n")
     return _response(
         200,
-        _render(scheduled, extension, options["dtstamp"]),
+        _render(scheduled, extension, dtstamp),
         content_type=_CONTENT_TYPES[extension],
     )
 
@@ -901,6 +965,111 @@ def _split_plan_file(plan_file: str) -> tuple[str, str] | None:
                 return plan_id, extension
             return None
     return None
+
+
+def _scheduled_dev_plan(request: Any, plan_id: str) -> ScheduledPlan | None:
+    """Stored plan items for ``plan-<intake id>``, or None when that plan is absent.
+
+    Only a request whose config names a data directory is considered, so
+    a store-only export never opens ``~/.wos-dev``.
+    """
+
+    config = getattr(request, "config", None)
+    data_dir = getattr(config, "data_dir", None) if config is not None else None
+    if data_dir is None or not plan_id.startswith("plan-"):
+        return None
+    intake_id = plan_id[len("plan-"):]
+    if not intake_id:
+        return None
+    from core.devdb import DevDB, DevDBError
+
+    try:
+        with DevDB.open(data_dir) as db:
+            intake = db.get_intake(intake_id)
+    except DevDBError:
+        return None
+    if intake is None or intake.get("step") != "plan":
+        return None
+    return _plan_from_items(plan_id, intake)
+
+
+def _plan_from_items(plan_id: str, intake: Mapping[str, Any]) -> ScheduledPlan:
+    """One export row per stored plan item, in rank order."""
+
+    items = list(intake.get("plan_items") or [])
+    items.sort(
+        key=lambda item: (
+            item.get("rank") is None,
+            item.get("rank") if item.get("rank") is not None else 0,
+            int(item["id"]),
+        )
+    )
+    tasks = {
+        int(task["id"]): task
+        for task in intake.get("tasks") or []
+        if isinstance(task, Mapping) and task.get("id") is not None
+    }
+    rows: list[ScheduledRow] = []
+    meta: dict[int, TaskMeta] = {}
+    for item in items:
+        if item.get("task_id") is None:
+            continue
+        task_id = int(item["task_id"])
+        task = tasks.get(task_id)
+        rows.append(
+            ScheduledRow(
+                task_id=task_id,
+                title=str(item.get("title") or ""),
+                type=str(item.get("type") or ""),
+                start=str(item["start"]),
+                end=str(item["end"]),
+                hours=float(item.get("hours") or 0),
+                notes=item.get("notes") if isinstance(item.get("notes"), str) else "",
+                wait=bool(item.get("wait")),
+                refs=tuple(item.get("refs") or []),
+                category_rank=int(item.get("category_rank") or 0),
+                goal_rank=int(item.get("goal_rank") or 0),
+                depends_on=tuple(int(dep) for dep in item.get("depends_on") or []),
+            )
+        )
+        if task_id not in meta:
+            meta[task_id] = _meta_from_item(item, task)
+    return ScheduledPlan(
+        plan_id=plan_id,
+        result=PlanResult(rows=tuple(rows), overload_weeks=(), unscheduled=()),
+        tasks=meta,
+    )
+
+
+def _meta_from_item(item: Mapping[str, Any], task: Mapping[str, Any] | None) -> TaskMeta:
+    est_source = ""
+    recur = None
+    cost = ""
+    uses_rule = False
+    if task is not None:
+        if isinstance(task.get("est_source"), str):
+            est_source = task["est_source"]
+        if isinstance(task.get("recur"), str):
+            recur = task["recur"]
+        if type(task.get("cost")) is int:
+            cost = str(task["cost"])
+        uses_rule = bool(task.get("recur_rule"))
+    elif item.get("title") == PLAN_LATER_TITLE:
+        est_source = PLAN_LATER_SOURCE
+    return TaskMeta(
+        id=int(item["task_id"]),
+        title=str(item.get("title") or ""),
+        type=str(item.get("type") or ""),
+        category=item.get("category") if isinstance(item.get("category"), str) else "",
+        goal=item.get("list") if isinstance(item.get("list"), str) else "",
+        est_source=est_source,
+        source_note=item.get("source_note") if isinstance(item.get("source_note"), str) else "",
+        recur=recur,
+        depends_on=tuple(sorted(int(dep) for dep in item.get("depends_on") or [])),
+        cost=cost,
+        uses_recur_rule=uses_rule,
+        refs=tuple(item.get("refs") or ()),
+    )
 
 
 def _store_from(request: Any) -> Store | None:
