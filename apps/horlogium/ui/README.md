@@ -179,12 +179,15 @@ date inside it, and it does not turn a calendar hole into a wait.
 Scrolls are the note ids on `refs`. The count is `refs.length`. Notes
 and `source_note` are not parsed for it.
 
-`category_rank`, `goal_rank`, and `depends_on` are not on plan items
-yet. When a payload includes them, ordering and the over-full flag use
-the user's rank, then category rank, then goal rank. `depends_on` is
-shown as `Starts after` followed by those ids. When a field is absent,
-category rank still comes from the category name, goal rank follows
-that, and there is no hint.
+At `7e3a9e4` every plan item has `category_rank` and `goal_rank`
+(integers, `1` first, `0` when the category or goal was not stamped)
+and `depends_on` (task ids, or `[]`). Ordering and the over-full flag
+use the user's rank, then category rank, then goal rank. `depends_on`
+is `Starts after` the predecessor's title when that task is in the
+loaded range, and the title links to the predecessor's last day.
+Otherwise the hint shows the task id. When a field is absent, category
+rank still comes from the category name, goal rank follows that, and
+there is no hint.
 
 Over-full days are a plain-text note. The flagged item is the one that
 crosses the day's share of the 24 hour week, after that same order.

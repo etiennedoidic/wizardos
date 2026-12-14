@@ -470,11 +470,13 @@ html[data-profile="phone"] .tools button {
 
 .run-label,
 .starts-after,
+.starts-after a,
 .item-note {
   margin: 0.2rem 0 0;
   font-family: ui-monospace, "Liberation Mono", "Courier New", monospace;
   font-size: 0.75rem;
   line-height: 1.3;
+  color: #000;
 }
 
 .item-note {

@@ -116,7 +116,7 @@
     return text;
   }
 
-  function itemNode(item, date, conflicts, mark) {
+  function itemNode(item, date, conflicts, mark, items) {
     var kind = typeOf(item);
     var art = document.createElement("article");
     art.className = "item kind-" + kind + (item.done ? " is-done" : "");
@@ -162,13 +162,7 @@
       run.textContent = runLabel(mark);
       main.appendChild(run);
     }
-    var after = global.HorlogiumPlan.startsAfter ? global.HorlogiumPlan.startsAfter(item) : "";
-    if (after) {
-      var hint = document.createElement("p");
-      hint.className = "starts-after";
-      hint.textContent = after;
-      main.appendChild(hint);
-    }
+    fillStartsAfter(main, item, items);
     if (item.notice) {
       var note = document.createElement("p");
       note.className = "item-note";
@@ -194,6 +188,28 @@
     actions.appendChild(box);
     art.appendChild(actions);
     return art;
+  }
+
+  function fillStartsAfter(parent, item, items) {
+    var rows = global.HorlogiumPlan.predecessorLabels
+      ? global.HorlogiumPlan.predecessorLabels(item, items)
+      : [];
+    if (!rows.length) return;
+    var hint = document.createElement("p");
+    hint.className = "starts-after";
+    hint.appendChild(document.createTextNode("Starts after "));
+    rows.forEach(function (row, index) {
+      if (index) hint.appendChild(document.createTextNode(", "));
+      if (row.end) {
+        var link = document.createElement("a");
+        link.href = global.HorlogiumPlan.pageHref("today.html", row.end);
+        link.textContent = row.title;
+        hint.appendChild(link);
+      } else {
+        hint.appendChild(document.createTextNode(row.title));
+      }
+    });
+    parent.appendChild(hint);
   }
 
   function iconButton(className, text, label) {
@@ -302,7 +318,7 @@
         var marks = (runs[date] || []).filter(function (mark) { return inLane(mark.run, lane); });
         paintRun(cell, marks);
         covering(lane.items, date).forEach(function (item) {
-          cell.appendChild(itemNode(item, date, opts.conflicts, dayMark(marks, item)));
+          cell.appendChild(itemNode(item, date, opts.conflicts, dayMark(marks, item), items));
         });
         if (!cell.querySelector(".item") && marks.length) {
           var gap = document.createElement("p");
@@ -362,7 +378,7 @@
         var runs = runMap(opts.items || []);
         lane.items.slice().sort(global.HorlogiumPlan.compareItems).forEach(function (item) {
           var marks = (runs[item.start] || []).filter(function (mark) { return inLane(mark.run, lane); });
-          block.appendChild(itemNode(item, item.start, opts.conflicts, dayMark(marks, item)));
+          block.appendChild(itemNode(item, item.start, opts.conflicts, dayMark(marks, item), opts.items || []));
         });
         section.appendChild(block);
       });

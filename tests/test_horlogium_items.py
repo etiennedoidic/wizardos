@@ -28,6 +28,7 @@ from core.plan_view import (  # noqa: E402
     normalize_item,
     patch_payload,
     planning_runs,
+    predecessor_labels,
     scroll_count,
     shift_run,
     starts_after,
@@ -294,6 +295,23 @@ class PlanViewTest(unittest.TestCase):
         self.assertEqual(starts_after(explicit), "Starts after 12, 13")
         self.assertEqual(starts_after({"title": "No predecessors"}), "")
         self.assertEqual(starts_after({"depends_on": {"nope": True}}), "")
+        catalog = [
+            {"id": 2, "task_id": 9, "title": "Not the predecessor", "end": "2026-06-02"},
+            {"id": 10, "task_id": 12, "title": "Cut the apron", "end": "2026-06-01"},
+            {"id": 11, "task_id": 12, "title": "Cut the apron", "end": "2026-06-04"},
+            {"id": 13, "task_id": 13, "title": "Oil the bench", "end": "2026-06-08"},
+        ]
+        labels = predecessor_labels(explicit, catalog)
+        self.assertEqual(labels[0]["title"], "Cut the apron")
+        self.assertEqual(labels[0]["end"], "2026-06-04")
+        self.assertEqual(labels[1]["title"], "Oil the bench")
+        self.assertEqual(starts_after(explicit, catalog), "Starts after Cut the apron, Oil the bench")
+        self.assertEqual(predecessor_labels(wire, catalog), [{"id": "50", "title": "50", "end": ""}])
+        decoy = dict(explicit)
+        decoy["depends_on"] = "2"
+        self.assertEqual(predecessor_labels(decoy, catalog)[0]["title"], "2")
+        legacy_only = [{"id": "12", "title": "Legacy cut", "end": "2026-01-02"}]
+        self.assertEqual(predecessor_labels(explicit, legacy_only)[0]["title"], "Legacy cut")
         legacy = normalize_item(
             {
                 "task_id": 14,
@@ -439,6 +457,7 @@ class ItemsSourceTest(unittest.TestCase):
         ):
             self.assertIn("function " + name, plan)
         self.assertIn("function startsAfter", plan)
+        self.assertIn("function predecessorLabels", plan)
         sort_key = plan.split("function itemSortKey", 1)[1].split("function compareItems", 1)[0]
         self.assertLess(sort_key.index("category_rank"), sort_key.index("goal_rank"))
         self.assertNotIn("scrolls?", plan)

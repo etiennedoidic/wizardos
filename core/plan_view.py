@@ -16,10 +16,12 @@ status. A non-JSON error body is shown as itself.
 At ``303d398`` a planning task is one plan item per session day, and
 ``refs`` is the list of note ids (scrolls) linked to that task. The
 scroll count is ``len(refs)``. ``notes`` and ``source_note`` are not
-read for it. ``category_rank``, ``goal_rank``, and ``depends_on`` are
-not on the plan item yet. When a later payload includes them, ordering
-uses category rank and then goal rank, and ``depends_on`` is a
-``Starts after`` hint. Missing fields keep the older fallback.
+read for it. At ``7e3a9e4`` every plan item also has ``category_rank``
+and ``goal_rank`` (integers; ``1`` is first, ``0`` when unstamped) and
+``depends_on`` (task ids, or ``[]``). Ordering uses the user's rank,
+then category rank, then goal rank. ``depends_on`` is a ``Starts after``
+hint, labelled with the predecessor's title when that task is loaded.
+Missing fields keep the older fallback.
 """
 
 from __future__ import annotations
@@ -198,15 +200,61 @@ def depends_text(value: Any) -> str:
     return ""
 
 
-def starts_after(item: Mapping[str, Any] | None) -> str:
-    """``Starts after 12, 13`` when ``depends_on`` names predecessors."""
+def predecessor_labels(
+    item: Mapping[str, Any] | None,
+    items: list[Mapping[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """One entry per ``depends_on`` task id.
+
+    ``depends_on`` holds task ids. A loaded item with that ``task_id``
+    supplies the title and the latest ``end`` (the day the hint links
+    to). A legacy row with no ``task_id`` matches on ``id``. Anything
+    still unknown keeps the id as its label.
+    """
 
     if not isinstance(item, Mapping):
-        return ""
+        return []
     text = depends_text(item.get("depends_on"))
     if not text:
+        return []
+    catalog = [other for other in (items or []) if isinstance(other, Mapping)]
+    found: list[dict[str, str]] = []
+    for part in text.split(","):
+        dep = part.strip()
+        if not dep:
+            continue
+        matches = [
+            other for other in catalog
+            if other.get("task_id") is not None and str(other.get("task_id")) == dep
+        ]
+        if not matches:
+            matches = [
+                other for other in catalog
+                if other.get("task_id") is None and str(other.get("id")) == dep
+            ]
+        title = dep
+        end = ""
+        if matches:
+            title = str(matches[0].get("title") or dep).strip() or dep
+            ends = [str(other.get("end") or "") for other in matches if other.get("end")]
+            end = max(ends) if ends else ""
+        found.append({"id": dep, "title": title, "end": end})
+    return found
+
+
+def starts_after(
+    item: Mapping[str, Any] | None,
+    items: list[Mapping[str, Any]] | None = None,
+) -> str:
+    """``Starts after Cut the apron`` when the predecessor is loaded.
+
+    Without a catalog the label is the task id, ``Starts after 12, 13``.
+    """
+
+    rows = predecessor_labels(item, items)
+    if not rows:
         return ""
-    return "Starts after " + text
+    return "Starts after " + ", ".join(row["title"] for row in rows)
 
 
 def planning_runs(items: list[Mapping[str, Any]] | None) -> list[dict[str, Any]]:

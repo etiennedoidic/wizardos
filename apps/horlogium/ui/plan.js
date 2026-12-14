@@ -4,9 +4,10 @@
    only through HorlogiumLoad.patchItem, then reloads. A missing API keeps
    edits in memory and HorlogiumLoad.UNSAVED_LABEL says they are not saved.
    At 303d398 each planning day is its own item, and scrollCount is
-   refs.length. Notes are not parsed. category_rank, then goal_rank,
-   break ordering ties when those fields are present. depends_on is a
-   Starts after hint. Missing fields keep the older fallback. */
+   refs.length. Notes are not parsed. At 7e3a9e4 category_rank and
+   goal_rank are integers and depends_on is a list of task ids.
+   Ordering is the user's rank, then category rank, then goal rank.
+   predecessorLabels names those tasks when they are loaded. */
 (function (global) {
   "use strict";
 
@@ -607,10 +608,42 @@
     return "";
   }
 
-  function startsAfter(item) {
+  function predecessorLabels(item, items) {
     var text = item ? dependsText(item.depends_on) : "";
-    if (!text) return "";
-    return "Starts after " + text;
+    if (!text) return [];
+    var catalog = items || [];
+    var found = [];
+    text.split(",").forEach(function (part) {
+      var dep = part.trim();
+      if (!dep) return;
+      var matches = [];
+      var legacy = [];
+      for (var i = 0; i < catalog.length; i += 1) {
+        var other = catalog[i];
+        if (!other) continue;
+        if (other.task_id != null && String(other.task_id) === dep) matches.push(other);
+        else if (other.task_id == null && String(other.id) === dep) legacy.push(other);
+      }
+      if (!matches.length) matches = legacy;
+      var title = dep;
+      var end = "";
+      if (matches.length) {
+        title = String(matches[0].title || dep).trim() || dep;
+        for (var j = 0; j < matches.length; j += 1) {
+          if (matches[j].end && (!end || matches[j].end > end)) end = matches[j].end;
+        }
+      }
+      found.push({ id: dep, title: title, end: end });
+    });
+    return found;
+  }
+
+  function startsAfter(item, items) {
+    var rows = predecessorLabels(item, items);
+    if (!rows.length) return "";
+    var titles = [];
+    for (var i = 0; i < rows.length; i += 1) titles.push(rows[i].title);
+    return "Starts after " + titles.join(", ");
   }
 
   function isPlanning(item) {
@@ -874,6 +907,7 @@
     normalizeItem: normalizeItem,
     planningRuns: planningRuns,
     scrollCount: scrollCount,
+    predecessorLabels: predecessorLabels,
     startsAfter: startsAfter,
     shiftRun: shiftRun,
     patchPayload: patchPayload,
