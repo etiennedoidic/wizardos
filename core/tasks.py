@@ -1,15 +1,18 @@
 """SQLite store for a WizardOS plan.
 
-Categories, goals, tasks, and purchases. ``Store.open`` loads ``schema.sql``
-from this directory. A plan may have any number of categories. Each create,
-update, and delete appends an ``oplog`` row.
+Categories, goals, tasks, purchases, and budgets. ``Store.open`` loads
+``schema.sql`` from this directory. A plan may have any number of
+categories. Each create, update, and delete appends an ``oplog`` row.
 
 Purchase amounts are integer minor units (cents when the currency is USD).
+A budget is a non-negative cap in the same units. ``month`` is ``YYYY-MM``
+or ``None`` for a cap that is not tied to one calendar month.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -153,6 +156,18 @@ class Purchase:
 
 
 @dataclass(frozen=True, slots=True)
+class Budget:
+    id: int
+    category_id: int | None
+    goal_id: int | None
+    amount: int
+    currency: str
+    month: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class OpEntry:
     id: int
     timestamp: str
@@ -162,14 +177,14 @@ class OpEntry:
     payload: str
 
 
-def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
+def connect(path: str | Path = ":memory:", *, check_same_thread: bool = True) -> sqlite3.Connection:
     """Open SQLite with foreign keys on and rows as mappings."""
     if str(path) == ":memory:":
-        conn = sqlite3.connect(":memory:")
+        conn = sqlite3.connect(":memory:", check_same_thread=check_same_thread)
     else:
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(dest)
+        conn = sqlite3.connect(dest, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -195,16 +210,21 @@ class Store:
         conn.execute("PRAGMA foreign_keys = ON")
 
     @classmethod
-    def open(cls, path: str | Path = ":memory:") -> Store:
-        store = cls(connect(path))
+    def open(cls, path: str | Path = ":memory:", *, check_same_thread: bool = True) -> Store:
+        store = cls(connect(path, check_same_thread=check_same_thread))
         store.init_schema()
         return store
 
     def init_schema(self) -> None:
-        """Create tables and indexes from schema.sql if they are missing."""
+        """Create tables and indexes from schema.sql if they are missing.
+
+        An oplog created before the budget entity is rebuilt. SQLite will
+        not change that table's CHECK list in place.
+        """
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         self._ensure_task_columns()
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self._migrate_oplog_budget()
 
     def _ensure_task_columns(self) -> None:
         """Add task columns introduced after the first schema.
@@ -575,6 +595,57 @@ class Store:
             raise ValueError("purchase total mixes currencies; pass currency")
         return int(rows[0]["total"])
 
+    # -- budgets ------------------------------------------------------------
+
+    def set_budget(
+        self,
+        amount: int,
+        *,
+        currency: str = "USD",
+        category_id: int | None = None,
+        goal_id: int | None = None,
+        month: str | None = None,
+    ) -> Budget:
+        """Insert a cap, or replace the amount of the matching cap.
+
+        A match is the same category, goal, currency, and month (``NULL``
+        matches ``NULL``). Setting the same amount again does not write an
+        oplog row.
+        """
+
+        amount = _budget_amount(amount)
+        currency = _budget_currency(currency)
+        month = _budget_month(month)
+        with self.conn:
+            goal_id, category_id = self._resolve_links(goal_id, category_id)
+            row = self.conn.execute(
+                "SELECT id FROM budget WHERE currency = ? AND category_id IS ? "
+                "AND goal_id IS ? AND month IS ? ORDER BY id LIMIT 1",
+                (currency, category_id, goal_id, month),
+            ).fetchone()
+            if row is None:
+                return self._insert(
+                    "budget",
+                    {
+                        "category_id": category_id,
+                        "goal_id": goal_id,
+                        "amount": amount,
+                        "currency": currency,
+                        "month": month,
+                    },
+                    Budget,
+                )
+            current = self._require_budget(int(row["id"]))
+            if current.amount == amount:
+                return current
+            return self._update("budget", current.id, {"amount": amount}, Budget)
+
+    def get_budget(self, budget_id: int) -> Budget | None:
+        return self._get("budget", budget_id, Budget)
+
+    def list_budgets(self) -> list[Budget]:
+        return self._list("budget", Budget, [], "id")
+
     # -- oplog --------------------------------------------------------------
 
     def list_oplog(
@@ -645,8 +716,51 @@ class Store:
             self.conn.execute(f'DELETE FROM "{table}" WHERE id = ?', (row_id,))
             self._oplog("delete", table, row_id, current)
 
+    def _migrate_oplog_budget(self) -> None:
+        """Rebuild oplog when its entity check predates ``budget``.
+
+        The CREATE statement matches ``schema.sql``. Indexes are dropped
+        first: renaming the table would keep the index names and
+        ``CREATE INDEX IF NOT EXISTS`` would then skip the new table.
+        """
+
+        row = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'oplog'"
+        ).fetchone()
+        if row is None or row[0] is None or "'budget'" in row[0]:
+            return
+        with self.conn:
+            self.conn.execute("DROP INDEX IF EXISTS idx_oplog_entity")
+            self.conn.execute("DROP INDEX IF EXISTS idx_oplog_timestamp")
+            self.conn.execute("ALTER TABLE oplog RENAME TO _oplog_old")
+            self.conn.execute(
+                """
+                CREATE TABLE oplog (
+                    id INTEGER PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    op TEXT NOT NULL CHECK (op IN ('create', 'update', 'delete')),
+                    entity TEXT NOT NULL CHECK (
+                        entity IN ('category', 'goal', 'task', 'purchase', 'budget')
+                    ),
+                    entity_id INTEGER NOT NULL,
+                    payload TEXT NOT NULL CHECK (json_valid(payload))
+                ) STRICT
+                """
+            )
+            self.conn.execute(
+                "INSERT INTO oplog (id, timestamp, op, entity, entity_id, payload) "
+                "SELECT id, timestamp, op, entity, entity_id, payload FROM _oplog_old"
+            )
+            self.conn.execute("DROP TABLE _oplog_old")
+            self.conn.execute(
+                "CREATE INDEX idx_oplog_entity ON oplog (entity, entity_id)"
+            )
+            self.conn.execute(
+                "CREATE INDEX idx_oplog_timestamp ON oplog (timestamp)"
+            )
+
     def _retarget_goal_category(self, goal_id: int, category_id: int) -> None:
-        """Keep task and purchase rows on the goal's category."""
+        """Keep task, purchase, and budget rows on the goal's category."""
         task_ids = [
             int(row["id"])
             for row in self.conn.execute(
@@ -669,6 +783,20 @@ class Store:
                 purchase_id,
                 {"category_id": category_id},
                 Purchase,
+            )
+        budget_ids = [
+            int(row["id"])
+            for row in self.conn.execute(
+                "SELECT id FROM budget WHERE goal_id = ? ORDER BY id",
+                (goal_id,),
+            )
+        ]
+        for budget_id in budget_ids:
+            self._update(
+                "budget",
+                budget_id,
+                {"category_id": category_id},
+                Budget,
             )
 
     def _delete_task_tree(self, task_id: int) -> None:
@@ -749,6 +877,12 @@ class Store:
         row = self.get_purchase(purchase_id)
         if row is None:
             raise KeyError(f"purchase {purchase_id}")
+        return row
+
+    def _require_budget(self, budget_id: int) -> Budget:
+        row = self.get_budget(budget_id)
+        if row is None:
+            raise KeyError(f"budget {budget_id}")
         return row
 
     def _resolve_links(
@@ -847,6 +981,33 @@ def _wait_kind(kind: str | None) -> str | None:
     if isinstance(kind, str) and kind.strip().casefold() == "wait":
         return "wait"
     raise ValueError("kind must be 'wait' or null")
+
+
+def _budget_amount(amount: int) -> int:
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        raise ValueError("amount must be an integer number of minor units")
+    if amount < 0:
+        raise ValueError("budget amount must be >= 0")
+    return amount
+
+
+def _budget_currency(currency: str) -> str:
+    if not isinstance(currency, str):
+        raise ValueError("currency must be a non-empty string")
+    currency = currency.strip()
+    if not currency:
+        raise ValueError("currency must be a non-empty string")
+    return currency
+
+
+def _budget_month(month: str | None) -> str | None:
+    if month is None:
+        return None
+    if not isinstance(month, str) or re.fullmatch(r"\d{4}-\d{2}", month) is None:
+        raise ValueError("month must be YYYY-MM")
+    if not 1 <= int(month[5:]) <= 12:
+        raise ValueError("month must be YYYY-MM")
+    return month
 
 
 def _now() -> str:

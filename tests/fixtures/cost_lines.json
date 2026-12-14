@@ -1,0 +1,72 @@
+[
+  {
+    "text": "gym - $450; gym clothes - $120",
+    "items": [
+      {"label": "gym", "amount": 45000, "currency": "USD"},
+      {"label": "gym clothes", "amount": 12000, "currency": "USD"}
+    ],
+    "total": 57000
+  },
+  {
+    "text": "paper - $1,200.50",
+    "items": [
+      {"label": "paper", "amount": 120050, "currency": "USD"}
+    ],
+    "total": 120050
+  },
+  {
+    "text": "mat: $15\nshoes - $40",
+    "items": [
+      {"label": "mat", "amount": 1500, "currency": "USD"},
+      {"label": "shoes", "amount": 4000, "currency": "USD"}
+    ],
+    "total": 5500
+  },
+  {
+    "text": "The class fee is $80.",
+    "items": [
+      {"label": "The class fee is", "amount": 8000, "currency": "USD"}
+    ],
+    "total": 8000
+  },
+  {
+    "text": "$4.50",
+    "items": [
+      {"label": "$4.50", "amount": 450, "currency": "USD"}
+    ],
+    "total": 450
+  },
+  {
+    "text": "spare US$10",
+    "items": [
+      {"label": "spare", "amount": 1000, "currency": "USD"}
+    ],
+    "total": 1000
+  },
+  {
+    "text": "sample - $0",
+    "items": [
+      {"label": "sample", "amount": 0, "currency": "USD"}
+    ],
+    "total": 0
+  },
+  {
+    "text": "map - €12.50",
+    "items": [
+      {"label": "map", "amount": 1250, "currency": "EUR"}
+    ],
+    "total": 1250
+  },
+  {
+    "text": "ticket - £8",
+    "items": [
+      {"label": "ticket", "amount": 800, "currency": "GBP"}
+    ],
+    "total": 800
+  },
+  {
+    "text": "nothing to buy yet",
+    "items": [],
+    "total": 0
+  }
+]

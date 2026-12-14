@@ -1,6 +1,7 @@
 """WizardOS core data."""
 
 from core.tasks import (
+    Budget,
     Category,
     Goal,
     OpEntry,
@@ -11,6 +12,7 @@ from core.tasks import (
 )
 
 __all__ = [
+    "Budget",
     "Category",
     "Goal",
     "OpEntry",
