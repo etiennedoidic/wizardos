@@ -50,7 +50,7 @@ _locks: dict[str, threading.Lock] = {}
 _TASK_TYPES = frozenset(
     {"planning", "work", "sprint", "recurring", "habit-reserved", "wait"}
 )
-_BY = frozenset({"human", "agent"})
+_BY = frozenset({"human", "llm_written", "llm_formatted"})
 
 
 class DevDBError(ValueError):
@@ -941,6 +941,7 @@ def _compile_document(
         "horizon_end": horizon_end,
         "hours_per_week": hours,
         "blocked_dates": blocked,
+        **_schedule_fields(body, previous),
         "answers": answers,
         "progress": progress,
         "categories": categories,
@@ -975,6 +976,11 @@ def empty_intake(intake_id: str) -> dict[str, Any]:
         "horizon_end": None,
         "hours_per_week": None,
         "blocked_dates": [],
+        "commitments": [],
+        "week_template": {name: [] for name in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
+        "waking_window": {"start": "07:00", "end": "22:00"},
+        "resolution": "hour",
+        "free_hours_per_week": None,
         "answers": [],
         "progress": {
             "answered": 0,
@@ -1183,6 +1189,9 @@ def _project(doc: dict[str, Any]) -> dict[str, Any]:
             category["tasks"] = owned
         elif "tasks" in category:
             del category["tasks"]
+    from core.schedule_api import annotate_tasks
+
+    annotate_tasks(doc)
     return doc
 
 
@@ -1603,6 +1612,8 @@ def _task_record(
         "kind": kind,
         "wait_days": _optional_positive(raw.get("wait_days"), "wait_days"),
         "plan_later": _flag(raw.get("plan_later", False), "plan_later"),
+        "accepted": _accepted(raw.get("accepted", True)),
+        "rejected_steps": _string_list(raw.get("rejected_steps") or [], "rejected_steps"),
         "session_hours": _optional_session_hours(raw.get("session_hours")),
         "span_days": _optional_span_days(raw.get("span_days")),
         "wait_for": _optional_text(raw.get("wait_for"), "wait_for"),
@@ -1944,6 +1955,7 @@ def _load_file(path: Path) -> dict[str, Any]:
         raise DevDBError(f"unreadable intake file {path.name}", status=500, code="internal_error") from exc
     if not isinstance(data, dict):
         raise DevDBError(f"intake file {path.name} is not an object", status=500, code="internal_error")
+    _migrate_actor(data)
     return data
 
 
@@ -2095,11 +2107,38 @@ def _dump_kind(value: object) -> str:
 
 
 def _by(value: object) -> str:
-    if value is None:
+    if value is None or value == "human":
         return "human"
-    if not isinstance(value, str) or value not in _BY:
-        raise DevDBError("by must be human or agent")
-    return value
+    if value == "agent":
+        return "llm_written"
+    if value not in _BY:
+        raise DevDBError("by must be human, llm_written, or llm_formatted")
+    return str(value)
+
+
+def _accepted(value: object) -> bool:
+    if value is None or value is True:
+        return True
+    if value is False:
+        return False
+    raise DevDBError("accepted must be true or false")
+
+
+def _schedule_fields(body: Mapping[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    from core.schedule_api import compile_schedule_fields
+
+    return compile_schedule_fields(dict(body), previous)
+
+
+def _migrate_actor(value: object) -> None:
+    if isinstance(value, dict):
+        if value.get("by") == "agent":
+            value["by"] = "llm_written"
+        for item in value.values():
+            _migrate_actor(item)
+    elif isinstance(value, list):
+        for item in value:
+            _migrate_actor(item)
 
 
 def _helper(value: object) -> str:

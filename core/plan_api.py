@@ -40,6 +40,7 @@ from core.devdb import (
     request_json,
 )
 from core.planner import PlannerError, plan
+from core.schedule_api import annotate_plan, planning_hours
 
 API_PREFIX = "/api/plan"
 
@@ -95,7 +96,7 @@ def generate_plan(
             tasks,
             intake_date=start,
             horizon_end=intake.get("horizon_end"),
-            hours_per_week=intake.get("hours_per_week") if intake.get("hours_per_week") is not None else 40,
+            hours_per_week=planning_hours(intake),
             blocked_dates=intake.get("blocked_dates") or [],
             goal_rank=_goal_rank(intake),
         )
@@ -126,7 +127,7 @@ def generate_plan(
                 "depends_on": list(row.depends_on),
             }
         )
-    items = db.replace_plan_items(intake_id, payload)
+    items = annotate_plan(intake, db.replace_plan_items(intake_id, payload))
     body: dict[str, Any] = {
         "id": f"plan-{intake_id}",
         "status": "generated",
@@ -198,6 +199,11 @@ def _handle_items(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any] | 
         intake_id = _query_first(request, "intake_id")
         with open_from_request(request) as db:
             items = db.list_plan_items(intake_id, start, end, task_ids)
+            intake = db.get_intake(intake_id) if intake_id else None
+            if intake is None and items:
+                intake = db.get_intake(str(items[0].get("intake_id")))
+        if intake is not None:
+            items = annotate_plan(intake, items)
         if task_ids is not None and start is None:
             return {"task_id": task_ids, "items": items}
         if task_ids is not None:
@@ -222,6 +228,9 @@ def _handle_patch(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
         with open_from_request(request) as db:
             item = db.patch_plan_item(item_id, base_version, fields)
             conflicts = dependency_conflicts(db, item)
+            intake = db.get_intake(str(item.get("intake_id")))
+        if intake is not None:
+            item = annotate_plan(intake, [item])[0]
         return {"item": item, "conflicts": conflicts}
     except DevDBError as exc:
         return error_body(exc)

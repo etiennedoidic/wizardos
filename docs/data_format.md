@@ -90,8 +90,9 @@ view reads `start`. When both are sent, `start` wins and both are stored
 as that day. `year` is that day's year when `start` is set. When
 `start` is omitted, `year` is the fallback a year view uses (1 January).
 
-`by` on the document, a category, a goal, or a task is `human` or
-`agent`. It records who wrote the record. It defaults to `human`.
+`by` on every text-bearing record and on each step is `human`,
+`llm_written`, or `llm_formatted`. A stored `agent` is read back as
+`llm_written`. It defaults to `human`.
 
 ## Answers and progress
 
@@ -132,7 +133,7 @@ A task record:
 | `id` | Integer. Plan items use this as `task_id`. |
 | `title` | Task title. Input `name` is stored as `title`. |
 | `type` | `planning`, `work`, `sprint`, `recurring`, `habit-reserved`, or `wait`. |
-| `by` | `human` or `agent`. |
+| `by` | `human`, `llm_written`, or `llm_formatted`. `agent` is stored as `llm_written`. |
 | `category_id`, `goal_id`, `list_id` | Integers. `goal_id` and `list_id` are the goal id. |
 | `category`, `list` | Category name and goal name. |
 | `parent_id` | Parent task id, or null. |
@@ -350,3 +351,71 @@ Saving an intake writes one Markdown file per category at
 category's goals, tasks, and the text of each task's source note.
 `POST /api/grimoire/export` with `{"intake_id": "<id>"}` writes them
 again, as does `python3 -m core.devdb export --data DIR`.
+
+## Commitments and the week template
+
+The intake may include `commitments` and `week_template`. A commitment
+is `{id, title, kind, when_text, rrule, start_time, end_time, date, by}`.
+`kind` is `work`, `chore`, `workout`, `social`, `birthday`, or `other`.
+`when_text` is kept verbatim. `rrule` is an RFC 5545 string when the
+text matches a known pattern (`weekdays 8-3`, `8am-3pm weekdays`,
+`every Sat`, `Saturdays 10-12`, `gym Mon Wed Fri 5-6pm`,
+`Mom's birthday March 4`). Otherwise `rrule` is null and `unparsed` is
+true. Nothing is guessed.
+
+`week_template` is `mon` through `sun`, each a list of
+`{start, end, label, kind, by}` in `HH:MM`. `waking_window` defaults to
+`07:00`–`22:00`. `free_hours_per_week` is the waking week minus the
+template and weekly commitments. Planning uses that number instead of
+`hours_per_week` when it is set. Yearly dates do not reduce the week.
+
+`resolution` is `minute`, `hour`, `day`, `week`, or `month`. The
+default is `hour`. At `week` or `month`, schedule and plan responses
+set `start_time` and `end_time` to null and set `bucket` to the ISO
+week or `YYYY-MM`.
+
+## Schedule
+
+`GET /api/schedule/day?date=YYYY-MM-DD&intake_id=` returns
+`{date, resolution, blocks}`. `GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
+returns `{start, end, dates, resolution, blocks}`. A block is
+`{start, end, title, kind, task_id, steps}`. `steps` is
+`[{id, title, minutes, done, by}]`. Commitments and the template are
+placed first. Task steps fill the free gaps. A wait is `status:
+"blocked"` and `reason` `"Waiting on X"`, and still has `wait: true`.
+
+Each task and plan item may include `sprint`: `{start, end, days, hours}`
+from the first scheduled step through the goal. Steps keep `kind`,
+`wait_days`, and `plan_later`, and add `accepted` (default true).
+
+## Provenance
+
+`POST /api/llm_actions` with `{intake_id, target, field, after, by}`
+writes the field and stores `{id, at, target, field, before, after, by}`.
+`target` is `tasks/{id}`, `tasks/{id}/steps/{step_id}`, or
+`commitments/{id}`. `POST /api/llm_actions/{id}/undo` restores
+`before`. If the field is no longer `after`, the response is HTTP 409
+and nothing is written.
+
+`POST /api/tasks/{task_id}/steps` adds steps and skips any whose
+normalized title is on that task's `rejected_steps`.
+`POST /api/tasks/{task_id}/steps/{step_id}/reject` and
+`PATCH /api/tasks/{task_id}/steps/{step_id}` with `accepted: false`
+or `rejected: true` set `accepted` false and remember the title.
+A stale `base_version` is HTTP 409.
+
+## Budget
+
+`GET` and `PUT /api/budget/{id}` use
+`{savings_goals[{title, amount, by_date, by}], investment_goals, monthly_spending[{category, amount, by}], planned_purchases[{title, amount, task_id, by}], version}`.
+Amounts are integer minor units, the same unit as `core/ledger.py`.
+The first PUT omits `base_version`. A stale `base_version` is HTTP 409.
+
+`POST /api/budget/{id}/import-costs` with `{intake_id}` copies each
+task's `cost_items`. When a task has none, dollar amounts in `notes`
+or `cost_text` are parsed with the ledger scanner. A later import does
+not add the same task, title, and amount again.
+
+`GET /api/budget/{id}.md` is the master Markdown document: goals,
+monthly spending, planned purchases with the linked task title, and
+totals. An unknown id is HTTP 404 `unknown budget`.
