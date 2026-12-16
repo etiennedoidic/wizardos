@@ -126,3 +126,115 @@ html[data-profile="eink"] #seance-plan .agent-box { border-style: dashed; }
 html[data-profile="eink"] #seance-plan .agent-label::before { content: "[AGENT] "; }
 html[data-profile="eink"] #seance-plan,
 html[data-profile="eink"] #seance-plan * { border-radius: 0 !important; }
+
+/* Planning Seance and step breakdown. Same black and white sheet. */
+#seance-fit.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 80vh;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 0 1rem 1rem;
+  background: #fff;
+  color: #000;
+  border: 0;
+  border-top: 3px solid #000;
+  border-radius: 0;
+  box-shadow: none;
+}
+#seance-fit.sheet[hidden] { display: none; }
+#seance-fit *,
+#seance-fit *::before,
+#seance-fit *::after {
+  animation: none !important;
+  transition: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+#seance-fit .bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin-left: -1rem;
+  margin-right: -1rem;
+  padding: 1rem 1rem 0.5rem;
+  border-bottom: 2px solid #000;
+  background: #fff;
+}
+#seance-fit .titles { flex: 1 1 14rem; }
+#seance-fit .bar > .row { margin-left: auto; }
+#seance-fit h1 { font-size: 1.6rem; }
+#seance-fit h2 { font-size: 1.3rem; margin-top: 1rem; }
+#seance-fit h3 { font-size: 1.1rem; border-bottom: 1px solid #000; padding-bottom: 0.25rem; }
+#seance-fit .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+#seance-fit .stack > * + * { margin-top: 0.75rem; }
+#seance-fit label { display: block; font-weight: 700; margin-bottom: 0.25rem; }
+#seance-fit .field,
+#seance-fit .btn,
+#seance-fit textarea {
+  background: #fff;
+  color: #000;
+  border: 2px solid #000;
+  border-radius: 0;
+  padding: 0.5rem 0.75rem;
+  min-height: 2.75rem;
+}
+#seance-fit .field,
+#seance-fit textarea { width: 100%; box-sizing: border-box; }
+#seance-fit textarea { min-height: 6rem; }
+#seance-fit .btn.primary { background: #000; color: #fff; font-weight: 700; }
+#seance-fit .btn[disabled] { opacity: 1; background: #fff; color: #000; border-style: dashed; }
+#seance-fit .btn[aria-pressed="true"] { font-weight: 700; border-width: 3px; }
+#seance-fit .notice,
+#seance-fit .error,
+#seance-fit .agent-box,
+#seance-fit .item {
+  border: 2px solid #000;
+  padding: 0.75rem;
+  background: #fff;
+  color: #000;
+}
+#seance-fit .agent-box { border-style: dashed; }
+#seance-fit .agent-label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 0.5rem;
+}
+#seance-fit .item { margin-top: 0.75rem; }
+#seance-fit .when { white-space: nowrap; }
+#seance-fit :focus-visible { outline: 3px solid #000; outline-offset: 2px; }
+
+html[data-profile="phone"] #seance-fit .btn,
+html[data-profile="phone"] #seance-fit .field,
+html[data-profile="phone"] #seance-fit textarea { min-height: 44px; }
+
+html[data-profile="eink"] #seance-fit.sheet { border-top-width: 5px; }
+html[data-profile="eink"] #seance-fit h1 { font-size: 2rem; }
+html[data-profile="eink"] #seance-fit .bar,
+html[data-profile="eink"] #seance-fit h3,
+html[data-profile="eink"] #seance-fit .item { border-width: 3px; }
+html[data-profile="eink"] #seance-fit .btn,
+html[data-profile="eink"] #seance-fit .field,
+html[data-profile="eink"] #seance-fit textarea,
+html[data-profile="eink"] #seance-fit .notice,
+html[data-profile="eink"] #seance-fit .error,
+html[data-profile="eink"] #seance-fit .agent-box,
+html[data-profile="eink"] #seance-fit .item {
+  border-width: 3px;
+  min-height: 3.25rem;
+  font-size: 1.15rem;
+}
+html[data-profile="eink"] #seance-fit .btn.primary,
+html[data-profile="eink"] #seance-fit .btn[aria-pressed="true"] { border-width: 5px; }
+html[data-profile="eink"] #seance-fit .agent-label::before { content: "[AGENT] "; }
+html[data-profile="eink"] #seance-fit,
+html[data-profile="eink"] #seance-fit * { border-radius: 0 !important; }

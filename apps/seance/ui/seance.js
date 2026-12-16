@@ -429,3 +429,431 @@
     }
   };
 })();
+
+/* Planning Seance and step breakdown. Results replace the status line.
+   There is no model transcript and no streaming preview. */
+(function () {
+  "use strict";
+
+  var fitProposal = null;
+  var stepProposal = null;
+
+  function text(value) {
+    if (value && typeof value === "object" && typeof value.text === "string") return value.text;
+    return value == null ? "" : String(value);
+  }
+
+  function el(tag, className, content) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content) node.textContent = content;
+    return node;
+  }
+
+  function mount() {
+    if (document.getElementById("seance-fit")) return;
+    var sheet = document.createElement("section");
+    sheet.id = "seance-fit";
+    sheet.className = "sheet";
+    sheet.hidden = true;
+    sheet.setAttribute("aria-label", "Planning Seance");
+
+    var bar = el("header", "bar");
+    var titles = el("div", "titles");
+    titles.appendChild(el("p", "status", "Seance"));
+    titles.appendChild(el("h1", "", "Planning Seance"));
+    bar.appendChild(titles);
+    var tools = el("div", "row");
+    tools.appendChild(profileButton("fit-phone", "Phone"));
+    tools.appendChild(profileButton("fit-eink", "Eink"));
+    var close = el("button", "btn", "Close");
+    close.type = "button";
+    close.id = "fit-close";
+    tools.appendChild(close);
+    bar.appendChild(tools);
+    sheet.appendChild(bar);
+
+    var fit = document.createElement("form");
+    fit.id = "fit-form";
+    fit.className = "stack";
+    fit.appendChild(labelFor("fit-intake", "Intake"));
+    fit.appendChild(field("fit-intake", "year"));
+    fit.appendChild(labelFor("fit-resolution", "Resolution"));
+    fit.appendChild(resolutionSelect("fit-resolution"));
+    fit.appendChild(labelFor("fit-text", "Note or tasks"));
+    var area = document.createElement("textarea");
+    area.id = "fit-text";
+    area.className = "field";
+    fit.appendChild(area);
+    var fitButton = el("button", "btn primary", "Fit into schedule");
+    fitButton.type = "submit";
+    fitButton.id = "fit-load";
+    fit.appendChild(fitButton);
+    sheet.appendChild(fit);
+
+    sheet.appendChild(live("fit-status"));
+    sheet.appendChild(note("fit-notice"));
+    sheet.appendChild(alertBox("fit-error"));
+    var fitBox = el("div", "agent-box");
+    fitBox.id = "fit-proposal";
+    fitBox.hidden = true;
+    fitBox.appendChild(el("span", "agent-label", "builtin"));
+    var fitItems = el("div");
+    fitItems.id = "fit-items";
+    fitBox.appendChild(fitItems);
+    sheet.appendChild(fitBox);
+    var fitApply = el("button", "btn primary", "Apply decisions");
+    fitApply.type = "button";
+    fitApply.id = "fit-apply";
+    fitApply.hidden = true;
+    sheet.appendChild(fitApply);
+
+    sheet.appendChild(el("h2", "", "Break a task into steps"));
+    var steps = document.createElement("form");
+    steps.id = "steps-form";
+    steps.className = "stack";
+    steps.appendChild(labelFor("steps-intake", "Intake"));
+    steps.appendChild(field("steps-intake", "year"));
+    steps.appendChild(labelFor("steps-resolution", "Resolution"));
+    steps.appendChild(resolutionSelect("steps-resolution"));
+    steps.appendChild(labelFor("steps-title", "Task"));
+    steps.appendChild(field("steps-title", ""));
+    var stepButton = el("button", "btn", "Propose steps");
+    stepButton.type = "submit";
+    stepButton.id = "steps-load";
+    steps.appendChild(stepButton);
+    sheet.appendChild(steps);
+    sheet.appendChild(live("steps-status"));
+    sheet.appendChild(note("steps-notice"));
+    sheet.appendChild(alertBox("steps-error"));
+    var stepBox = el("div", "agent-box");
+    stepBox.id = "steps-proposal";
+    stepBox.hidden = true;
+    stepBox.appendChild(el("span", "agent-label", "builtin"));
+    var stepItems = el("div");
+    stepItems.id = "steps-items";
+    stepBox.appendChild(stepItems);
+    sheet.appendChild(stepBox);
+    var stepApply = el("button", "btn primary", "Apply decisions");
+    stepApply.type = "button";
+    stepApply.id = "steps-apply";
+    stepApply.hidden = true;
+    sheet.appendChild(stepApply);
+
+    document.body.appendChild(sheet);
+  }
+
+  function profileButton(id, label) {
+    var button = el("button", "btn", label);
+    button.type = "button";
+    button.id = id;
+    button.setAttribute("aria-pressed", "false");
+    return button;
+  }
+
+  function labelFor(id, content) {
+    var node = el("label", "", content);
+    node.htmlFor = id;
+    return node;
+  }
+
+  function field(id, value) {
+    var input = document.createElement("input");
+    input.id = id;
+    input.className = "field";
+    input.value = value;
+    input.autocomplete = "off";
+    return input;
+  }
+
+  function resolutionSelect(id) {
+    var select = document.createElement("select");
+    select.id = id;
+    select.className = "field";
+    ["minute", "hour", "day", "week", "month"].forEach(function (name) {
+      var option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    });
+    return select;
+  }
+
+  function live(id) {
+    var node = el("p", "status");
+    node.id = id;
+    node.setAttribute("role", "status");
+    node.setAttribute("aria-live", "polite");
+    return node;
+  }
+
+  function note(id) {
+    var node = el("p", "notice");
+    node.id = id;
+    node.hidden = true;
+    return node;
+  }
+
+  function alertBox(id) {
+    var node = el("p", "error");
+    node.id = id;
+    node.hidden = true;
+    node.setAttribute("role", "alert");
+    return node;
+  }
+
+  function postJSON(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: {"content-type": "application/json", "accept": "application/json"},
+      body: JSON.stringify(body),
+      cache: "no-store"
+    }).then(function (res) {
+      return res.text().then(function (raw) {
+        var data = null;
+        if (raw) {
+          try { data = JSON.parse(raw); } catch (err) { data = null; }
+        }
+        if (!res.ok) {
+          var message = data && typeof data.message === "string" && data.message
+            ? data.message
+            : "The request failed (HTTP " + res.status + ").";
+          throw new Error(message);
+        }
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("The response was not a JSON object.");
+        }
+        return data;
+      });
+    }, function () {
+      throw new Error("The planner could not be reached.");
+    });
+  }
+
+  function showError(id, message) {
+    var node = document.getElementById(id);
+    node.hidden = false;
+    node.textContent = "Error: " + message;
+  }
+
+  function clearError(id) {
+    var node = document.getElementById(id);
+    node.hidden = true;
+    node.textContent = "";
+  }
+
+  function showNotice(id, message) {
+    var node = document.getElementById(id);
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+      return;
+    }
+    node.hidden = false;
+    node.textContent = message;
+  }
+
+  function renderItems(listId, items, mode) {
+    var list = document.getElementById(listId);
+    list.textContent = "";
+    (items || []).forEach(function (item) {
+      var block = el("div", "item");
+      block.dataset.key = item.key;
+      var bits = [text(item.title), item.display ? text(item.display) : (item.minutes || 0) + " min"];
+      if (item.fits === false) bits.push("does not fit");
+      block.appendChild(el("p", "", bits.filter(Boolean).join(" · ")));
+      if (item.start) {
+        block.appendChild(el("p", "when", item.start + " to " + (item.end || item.start)));
+      }
+      if (item.reason) block.appendChild(el("p", "", text(item.reason)));
+      var row = el("div", "row");
+      ["accept", "edit", "reject"].forEach(function (action) {
+        var button = el("button", "btn", action);
+        button.type = "button";
+        button.dataset.action = action;
+        button.setAttribute("aria-pressed", "false");
+        button.addEventListener("click", function () {
+          block.dataset.decision = action;
+          row.querySelectorAll("button").forEach(function (peer) {
+            peer.setAttribute("aria-pressed", peer === button ? "true" : "false");
+          });
+          var editor = block.querySelector(".edit-row");
+          if (editor) editor.hidden = action !== "edit";
+        });
+        row.appendChild(button);
+      });
+      block.appendChild(row);
+      var editor = el("div", "edit-row stack");
+      editor.hidden = true;
+      var title = document.createElement("input");
+      title.className = "field edit-title";
+      title.value = text(item.title);
+      var minutes = document.createElement("input");
+      minutes.className = "field edit-minutes";
+      minutes.type = "number";
+      minutes.min = "0";
+      minutes.step = "1";
+      minutes.value = String(item.minutes || 0);
+      editor.appendChild(title);
+      editor.appendChild(minutes);
+      if (mode === "fit") {
+        var start = document.createElement("input");
+        start.className = "field edit-start";
+        start.value = item.start || "";
+        var end = document.createElement("input");
+        end.className = "field edit-end";
+        end.value = item.end || "";
+        editor.appendChild(start);
+        editor.appendChild(end);
+      }
+      block.appendChild(editor);
+      list.appendChild(block);
+    });
+  }
+
+  function decisionsFrom(listId, mode) {
+    var decisions = [];
+    document.querySelectorAll("#" + listId + " .item").forEach(function (block) {
+      if (!block.dataset.decision) return;
+      var decision = {key: block.dataset.key, action: block.dataset.decision};
+      if (decision.action === "edit") {
+        decision.title = block.querySelector(".edit-title").value;
+        decision.minutes = Number(block.querySelector(".edit-minutes").value);
+        if (mode === "fit") {
+          var start = block.querySelector(".edit-start").value.trim();
+          var end = block.querySelector(".edit-end").value.trim();
+          if (start) decision.start = start;
+          if (end) decision.end = end;
+        }
+      }
+      decisions.push(decision);
+    });
+    return decisions;
+  }
+
+  function showFit(data) {
+    fitProposal = data;
+    var box = document.getElementById("fit-proposal");
+    box.hidden = false;
+    box.querySelector(".agent-label").textContent = data.model || data.source || "builtin";
+    showNotice("fit-notice", data.notice || "");
+    renderItems("fit-items", data.items, "fit");
+    document.getElementById("fit-apply").hidden = false;
+    document.getElementById("fit-status").textContent = "Review this fit. Accept, edit, or reject each item.";
+  }
+
+  function showSteps(data) {
+    stepProposal = data;
+    var box = document.getElementById("steps-proposal");
+    box.hidden = false;
+    box.querySelector(".agent-label").textContent = data.model || data.source || "builtin";
+    showNotice("steps-notice", data.notice || "");
+    var sprint = data.sprint && data.sprint.display ? " Sprint " + text(data.sprint.display) + "." : "";
+    renderItems("steps-items", data.steps, "steps");
+    document.getElementById("steps-apply").hidden = false;
+    document.getElementById("steps-status").textContent = "Review these steps." + sprint;
+  }
+
+  function loadFit(event) {
+    event.preventDefault();
+    clearError("fit-error");
+    fitProposal = null;
+    document.getElementById("fit-proposal").hidden = true;
+    document.getElementById("fit-apply").hidden = true;
+    document.getElementById("fit-status").textContent = "Fitting this into the schedule.";
+    postJSON("/api/seance/fit", {
+      intake_id: document.getElementById("fit-intake").value.trim(),
+      resolution: document.getElementById("fit-resolution").value,
+      text: document.getElementById("fit-text").value
+    }).then(showFit, function (err) {
+      document.getElementById("fit-status").textContent = "";
+      showError("fit-error", err && err.message ? err.message : "The fit could not be prepared.");
+    });
+  }
+
+  function applyFit() {
+    if (!fitProposal) return;
+    clearError("fit-error");
+    document.getElementById("fit-status").textContent = "Saving the decisions.";
+    postJSON("/api/seance/fit/review", {
+      proposal_id: fitProposal.proposal_id,
+      decisions: decisionsFrom("fit-items", "fit")
+    }).then(function (data) {
+      fitProposal = null;
+      document.getElementById("fit-apply").hidden = true;
+      document.getElementById("fit-status").textContent = "Saved. Action " + (data.action_id || "") + ".";
+    }, function (err) {
+      showError("fit-error", err && err.message ? err.message : "The fit could not be saved.");
+    });
+  }
+
+  function loadSteps(event) {
+    event.preventDefault();
+    clearError("steps-error");
+    stepProposal = null;
+    document.getElementById("steps-proposal").hidden = true;
+    document.getElementById("steps-apply").hidden = true;
+    document.getElementById("steps-status").textContent = "Preparing steps.";
+    postJSON("/api/seance/steps", {
+      intake_id: document.getElementById("steps-intake").value.trim(),
+      resolution: document.getElementById("steps-resolution").value,
+      title: document.getElementById("steps-title").value
+    }).then(showSteps, function (err) {
+      document.getElementById("steps-status").textContent = "";
+      showError("steps-error", err && err.message ? err.message : "The steps could not be prepared.");
+    });
+  }
+
+  /* Applied steps can be reversed with POST /api/seance/actions/{id}/undo. */
+  function applySteps() {
+    if (!stepProposal) return;
+    clearError("steps-error");
+    document.getElementById("steps-status").textContent = "Saving the decisions.";
+    postJSON("/api/seance/steps/review", {
+      proposal_id: stepProposal.proposal_id,
+      decisions: decisionsFrom("steps-items", "steps")
+    }).then(function (data) {
+      stepProposal = null;
+      document.getElementById("steps-apply").hidden = true;
+      document.getElementById("steps-status").textContent = "Saved. Action " + (data.action_id || "") + ".";
+    }, function (err) {
+      showError("steps-error", err && err.message ? err.message : "The steps could not be saved.");
+    });
+  }
+
+  function applyProfile(profile) {
+    var next = profile === "eink" ? "eink" : "phone";
+    document.documentElement.setAttribute("data-profile", next);
+    try { localStorage.setItem("wos.profile", next); } catch (err) { /* keep the attribute */ }
+    var phone = document.getElementById("fit-phone");
+    var eink = document.getElementById("fit-eink");
+    if (phone) phone.setAttribute("aria-pressed", next === "phone" ? "true" : "false");
+    if (eink) eink.setAttribute("aria-pressed", next === "eink" ? "true" : "false");
+  }
+
+  function openPlanning(textValue) {
+    mount();
+    var sheet = document.getElementById("seance-fit");
+    sheet.hidden = false;
+    if (typeof textValue === "string") document.getElementById("fit-text").value = textValue;
+    applyProfile(document.documentElement.getAttribute("data-profile"));
+  }
+
+  mount();
+  document.getElementById("fit-form").addEventListener("submit", loadFit);
+  document.getElementById("fit-apply").addEventListener("click", applyFit);
+  document.getElementById("steps-form").addEventListener("submit", loadSteps);
+  document.getElementById("steps-apply").addEventListener("click", applySteps);
+  document.getElementById("fit-close").addEventListener("click", function () {
+    document.getElementById("seance-fit").hidden = true;
+  });
+  document.getElementById("fit-phone").addEventListener("click", function () { applyProfile("phone"); });
+  document.getElementById("fit-eink").addEventListener("click", function () { applyProfile("eink"); });
+  var opener = document.getElementById("open-planning");
+  if (opener) opener.addEventListener("click", function () { openPlanning(); });
+  applyProfile(document.documentElement.getAttribute("data-profile"));
+
+  var previous = window.SeancePlan || {};
+  previous.openPlanning = openPlanning;
+  window.SeancePlan = previous;
+})();
