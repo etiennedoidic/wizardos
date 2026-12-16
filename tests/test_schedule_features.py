@@ -419,6 +419,103 @@ class ScheduleRouteTests(unittest.TestCase):
         self.assertEqual(task["sprint"]["days"], 1)
 
 
+    def test_client_commitment_fields_are_kept(self) -> None:
+        status, _type, saved = _invoke(
+            self.router,
+            "PUT",
+            "/api/intake/kept",
+            self.config,
+            {
+                "intake_date": "2026-06-01",
+                "commitments": [
+                    {
+                        "title": "Work",
+                        "kind": "work",
+                        "when_text": "weekdays 8-3",
+                        "rrule": "FREQ=DAILY",
+                        "start_time": "09:00",
+                        "date": "2026-01-02",
+                    },
+                    {
+                        "title": "Blank rule",
+                        "kind": "other",
+                        "when_text": "weekdays 8-3",
+                        "rrule": None,
+                    },
+                    {
+                        "title": "Mystery",
+                        "kind": "other",
+                        "when_text": "sometime next spring",
+                    },
+                ],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        work = next(item for item in saved["commitments"] if item["title"] == "Work")
+        self.assertEqual(work["rrule"], "FREQ=DAILY")
+        self.assertEqual(work["start_time"], "09:00")
+        self.assertEqual(work["end_time"], "15:00")
+        self.assertEqual(work["date"], "2026-01-02")
+        self.assertEqual(work["when_text"], "weekdays 8-3")
+        self.assertFalse(work["unparsed"])
+        blank = next(item for item in saved["commitments"] if item["title"] == "Blank rule")
+        self.assertIsNone(blank["rrule"])
+        self.assertTrue(blank["unparsed"])
+        self.assertEqual(blank["start_time"], "08:00")
+        self.assertEqual(blank["end_time"], "15:00")
+        mystery = next(item for item in saved["commitments"] if item["title"] == "Mystery")
+        self.assertIsNone(mystery["rrule"])
+        self.assertTrue(mystery["unparsed"])
+        self.assertIsNone(mystery["start_time"])
+        self.assertEqual(mystery["when_text"], "sometime next spring")
+
+    def test_stated_free_hours_win_over_the_computed_week(self) -> None:
+        from core.schedule_api import planning_hours
+
+        body = {
+            "intake_date": "2026-06-01",
+            "waking_window": {"start": "07:00", "end": "22:00"},
+            "week_template": _chores(),
+            "commitments": [{"title": "Work", "kind": "work", "when_text": "weekdays 8-3"}],
+            "free_hours_per_week": 10,
+        }
+        status, _type, saved = _invoke(self.router, "PUT", "/api/intake/hours", self.config, body)
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["free_hours_per_week"], 10)
+        self.assertEqual(saved["computed_free_hours_per_week"], 65)
+        self.assertEqual(planning_hours(saved), 10.0)
+        plain = dict(body)
+        del plain["free_hours_per_week"]
+        status, _type, open_week = _invoke(self.router, "PUT", "/api/intake/open-week", self.config, plain)
+        self.assertEqual(status, 200, open_week)
+        self.assertIsNone(open_week["free_hours_per_week"])
+        self.assertEqual(open_week["computed_free_hours_per_week"], 65)
+        self.assertEqual(planning_hours(open_week), 65.0)
+
+    def test_null_resolution_stays_unset_until_a_read(self) -> None:
+        status, _type, saved = _invoke(
+            self.router,
+            "PUT",
+            "/api/intake/coarse",
+            self.config,
+            {"intake_date": "2026-06-01", "horizon_end": "2026-06-07", "resolution": None},
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertIsNone(saved["resolution"])
+        status, _type, day = _invoke(
+            self.router, "GET", "/api/schedule/day?date=2026-06-01&intake_id=coarse", self.config
+        )
+        self.assertEqual(status, 200, day)
+        self.assertEqual(day["resolution"], "hour")
+        loaded = _invoke(self.router, "GET", "/api/intake/coarse", self.config)[2]
+        self.assertIsNone(loaded["resolution"])
+        loaded["resolution"] = "week"
+        loaded["base_version"] = loaded["version"]
+        status, _type, weekly = _invoke(self.router, "PUT", "/api/intake/coarse", self.config, loaded)
+        self.assertEqual(status, 200, weekly)
+        self.assertEqual(weekly["resolution"], "week")
+
+
 class ProvenanceRouteTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="wos-provenance-"))
@@ -659,9 +756,56 @@ class BudgetRouteTests(unittest.TestCase):
         self.assertIn("ink", text)
         self.assertIn("Palmwizard", text)
         self.assertIn("## Totals", text)
-        self.assertIn("1650", text)
+        self.assertIn("$16.50", text)
         status, _type, missing = _invoke(self.router, "GET", "/api/budget/missing", self.config)
         self.assertEqual(status, 404, missing)
+
+    def test_optional_dates_and_money_use_the_row_currency(self) -> None:
+        status, _type, saved = _invoke(
+            self.router,
+            "PUT",
+            "/api/budget/cash",
+            self.config,
+            {
+                "savings_goals": [{"title": "Rainy day", "amount": 12345}],
+                "investment_goals": [
+                    {
+                        "title": "Fund",
+                        "amount": 100,
+                        "id": "inv-1",
+                        "currency": "EUR",
+                        "task_ref": "goal:1",
+                    }
+                ],
+                "planned_purchases": [{"title": "Ink", "amount": 1200, "id": 7, "task_ref": "task:ink"}],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        rainy = saved["savings_goals"][0]
+        self.assertIsNone(rainy["by_date"])
+        self.assertIsNone(rainy["id"])
+        self.assertEqual(rainy["currency"], "USD")
+        self.assertIsNone(rainy["task_ref"])
+        fund = saved["investment_goals"][0]
+        self.assertEqual(fund["id"], "inv-1")
+        self.assertEqual(fund["currency"], "EUR")
+        self.assertEqual(fund["task_ref"], "goal:1")
+        self.assertIsNone(fund["by_date"])
+        ink = saved["planned_purchases"][0]
+        self.assertEqual(ink["id"], 7)
+        self.assertEqual(ink["currency"], "USD")
+        self.assertEqual(ink["task_ref"], "task:ink")
+        status, content_type, payload, _headers = _encode(
+            self.router.lookup("GET", ["api", "budget", "cash.md"])[0](
+                _Request("GET", "/api/budget/cash.md", {}, b"", {"id": "cash.md"}, self.config)
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/markdown", content_type)
+        text = payload.decode("utf-8")
+        self.assertIn("Rainy day — $123.45", text)
+        self.assertIn("Fund — €1.00", text)
+        self.assertIn("Ink — $12.00", text)
 
 
 class ScrollSuggestHookTests(unittest.TestCase):

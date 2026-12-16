@@ -209,11 +209,17 @@ def compile_waking(value: object, previous: dict[str, str] | None) -> dict[str, 
     return {"start": start, "end": end}
 
 
-def compile_resolution(value: object, previous: str | None) -> str:
+def compile_resolution(value: object) -> str | None:
+    """Store ``minute|hour|day|week|month``, or null when the client left it unset.
+
+    The hour default is applied when a planner reads the value. It is not
+    written back here.
+    """
+
     if value is None:
-        return previous or "hour"
+        return None
     if value not in {"minute", "hour", "day", "week", "month"}:
-        raise ValueError("resolution must be minute, hour, day, week, or month")
+        raise ValueError("resolution must be minute, hour, day, week, or month, or null")
     return str(value)
 
 

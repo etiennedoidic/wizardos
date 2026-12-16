@@ -367,26 +367,31 @@ when AI is off.
 The intake may include `commitments` and `week_template`. A commitment
 is `{id, title, kind, when_text, rrule, start_time, end_time, date, by}`.
 `kind` is `work`, `chore`, `workout`, `social`, `birthday`, or `other`.
-`when_text` is kept verbatim. `rrule` is an RFC 5545 string when the
-text matches a known pattern (`weekdays 8-3`, `8am-3pm weekdays`,
-`every Sat`, `Saturdays 10-12`, `gym Mon Wed Fri 5-6pm`,
-`Mom's birthday March 4`). Otherwise `rrule` is null and `unparsed` is
-true. Nothing is guessed.
+`when_text` is kept verbatim. A `rrule`, `start_time`, `end_time`, or
+`date` the client sends is stored as sent. `when_text` is parsed only
+to fill a field the client left out. Known patterns are `weekdays 8-3`,
+`8am-3pm weekdays`, `every Sat`, `Saturdays 10-12`,
+`gym Mon Wed Fri 5-6pm`, and `Mom's birthday March 4`. When the client
+does not send `rrule` and the text does not match, `rrule` is null and
+`unparsed` is true. Nothing is guessed.
 
 `week_template` is `mon` through `sun`, each a list of
 `{start, end, label, kind, by}` in `HH:MM`. `waking_window` defaults to
-`07:00`–`22:00`. `free_hours_per_week` is the waking week minus the
-template and weekly commitments. Planning uses that number instead of
-`hours_per_week` when it is set. Yearly dates do not reduce the week.
+`07:00`–`22:00`. `computed_free_hours_per_week` is the waking week minus
+the template and weekly commitments. Yearly dates do not reduce it.
+`free_hours_per_week` is the client's number, stored as sent, or null
+when they did not set one. Planning reads `free_hours_per_week` first,
+then `computed_free_hours_per_week`, then `hours_per_week`.
 `free_days` is a list of `YYYY-MM-DD` dates the scheduler keeps clear
 of task blocks.
 
-`resolution` is `minute`, `hour`, `day`, `week`, or `month`. The
-default is `hour`. At `week` or `month`, each schedule block sets
-`start` and `end` to null and sets `bucket` to the ISO week
-(`2026-W23`) or `YYYY-MM`. At `minute`, `hour`, or `day`, a block keeps
-clock times on `start` and `end`. A commitment record keeps its own
-`start_time` and `end_time`.
+`resolution` is `minute`, `hour`, `day`, `week`, `month`, or null.
+Null means unset and is what the store keeps. A read uses `hour` only
+when the stored value is null, and does not write `hour` back. At
+`week` or `month`, each schedule block sets `start` and `end` to null
+and sets `bucket` to the ISO week (`2026-W23`) or `YYYY-MM`. At
+`minute`, `hour`, or `day`, a block keeps clock times on `start` and
+`end`. A commitment record keeps its own `start_time` and `end_time`.
 
 ## Schedule
 
@@ -454,9 +459,11 @@ A stale `base_version` is HTTP 409.
 ## Budget
 
 `GET` and `PUT /api/budget/{id}` use
-`{savings_goals[{title, amount, by_date, by}], investment_goals, monthly_spending[{category, amount, by}], planned_purchases[{title, amount, task_id, by}], version}`.
-Amounts are integer minor units, the same unit as `core/ledger.py`.
-The first PUT omits `base_version`. A stale `base_version` is HTTP 409.
+`{savings_goals[{id, title, amount, currency, by_date, task_ref, by}], investment_goals, monthly_spending[{id, category, amount, currency, task_ref, by}], planned_purchases[{id, title, amount, currency, task_id, task_ref, by}], version}`.
+`by_date` is optional. `id` and `task_ref` are optional. `currency`
+defaults to `USD`. Amounts are integer minor units, the same unit as
+`core/ledger.py`. The first PUT omits `base_version`. A stale
+`base_version` is HTTP 409.
 
 `POST /api/budget/{id}/import-costs` with `{intake_id}` copies each
 task's `cost_items`. When a task has none, dollar amounts in `notes`
@@ -465,4 +472,5 @@ not add the same task, title, and amount again.
 
 `GET /api/budget/{id}.md` is the master Markdown document: goals,
 monthly spending, planned purchases with the linked task title, and
-totals. An unknown id is HTTP 404 `unknown budget`.
+totals. Minor units are money in the row's currency: `12345` USD is
+`$123.45`. An unknown id is HTTP 404 `unknown budget`.

@@ -1,6 +1,9 @@
 """Savings, spending, and planned purchases for one budget id.
 
 Amounts are integer minor units, the same unit ``core.ledger`` uses.
+Markdown renders them as money in the row's currency (``12345`` USD is
+``$123.45``). ``currency`` defaults to ``USD``. ``by_date``, ``id``, and
+``task_ref`` are optional.
 ``POST /api/budget/{id}/import-costs`` copies task ``cost_items`` and,
 when a task has none, dollar amounts in its notes. Importing again does
 not add a row that is already there.
@@ -70,14 +73,14 @@ def render_markdown(budget: dict[str, Any], tasks: dict[int, str] | None = None)
         task_id = item.get("task_id")
         title = names.get(int(task_id), "") if task_id is not None else ""
         link = f" ({title})" if title else ""
-        lines.append(f"- {item['title']} — {int(item['amount'])}{link}")
+        lines.append(f"- {item['title']} — {_money(int(item['amount']), item.get('currency'))}{link}")
     lines.append("")
     lines.append("## Totals")
     lines.append("")
-    lines.append(f"- Savings goals: {_sum(budget.get('savings_goals') or [])}")
-    lines.append(f"- Investment goals: {_sum(budget.get('investment_goals') or [])}")
-    lines.append(f"- Monthly spending: {_sum(budget.get('monthly_spending') or [])}")
-    lines.append(f"- Planned purchases: {_sum(purchases)}")
+    lines.append(f"- Savings goals: {_total_money(budget.get('savings_goals') or [])}")
+    lines.append(f"- Investment goals: {_total_money(budget.get('investment_goals') or [])}")
+    lines.append(f"- Monthly spending: {_total_money(budget.get('monthly_spending') or [])}")
+    lines.append(f"- Planned purchases: {_total_money(purchases)}")
     lines.append("")
     return "\n".join(lines)
 
@@ -169,7 +172,15 @@ def _import_costs(budget: dict[str, Any], intake: dict[str, Any]) -> int:
                 continue
             seen.add(key)
             budget["planned_purchases"].append(
-                {"title": title, "amount": amount, "task_id": int(task["id"]), "by": "human"}
+                {
+                    "id": None,
+                    "title": title,
+                    "amount": amount,
+                    "currency": "USD",
+                    "task_id": int(task["id"]),
+                    "task_ref": None,
+                    "by": "human",
+                }
             )
             added += 1
     return added
@@ -222,10 +233,16 @@ def _goals(value: object, label: str) -> list[dict[str, Any]]:
         if not isinstance(title, str) or not title.strip():
             raise DevDBError(f"{label} title is required")
         amount = _amount(item.get("amount"))
-        by_date = item.get("by_date")
-        if not isinstance(by_date, str) or len(by_date) != 10:
-            raise DevDBError(f"{label} by_date must be YYYY-MM-DD")
-        found.append({"title": title.strip(), "amount": amount, "by_date": by_date, "by": _actor(item.get("by"))})
+        by_date = _optional_date(item, f"{label} by_date")
+        found.append(
+            {
+                "title": title.strip(),
+                "amount": amount,
+                "by_date": by_date,
+                "by": _actor(item.get("by")),
+                **_row_fields(item),
+            }
+        )
     return found
 
 
@@ -246,6 +263,7 @@ def _spending(value: object) -> list[dict[str, Any]]:
                 "category": category.strip(),
                 "amount": _amount(item.get("amount")),
                 "by": _actor(item.get("by")),
+                **_row_fields(item),
             }
         )
     return found
@@ -272,9 +290,43 @@ def _purchases(value: object) -> list[dict[str, Any]]:
                 "amount": _amount(item.get("amount")),
                 "task_id": task_id,
                 "by": _actor(item.get("by")),
+                **_row_fields(item),
             }
         )
     return found
+
+
+def _optional_date(item: dict[str, Any], label: str) -> str | None:
+    if "by_date" not in item or item.get("by_date") is None:
+        return None
+    by_date = item.get("by_date")
+    if not isinstance(by_date, str) or len(by_date) != 10:
+        raise DevDBError(f"{label} must be YYYY-MM-DD")
+    return by_date
+
+
+def _row_fields(item: dict[str, Any]) -> dict[str, Any]:
+    row_id = item.get("id") if "id" in item else None
+    if isinstance(row_id, bool) or (row_id is not None and not isinstance(row_id, (str, int))):
+        raise DevDBError("id must be a string or integer")
+    if isinstance(row_id, str):
+        row_id = row_id.strip()
+        if not row_id:
+            raise DevDBError("id must be a string or integer")
+    if "currency" not in item or item.get("currency") is None:
+        currency = "USD"
+    else:
+        currency = item.get("currency")
+        if not isinstance(currency, str) or not currency.strip():
+            raise DevDBError("currency must be a string")
+        currency = currency.strip()
+    if "task_ref" not in item or item.get("task_ref") is None:
+        task_ref = None
+    else:
+        task_ref = item.get("task_ref")
+        if not isinstance(task_ref, str):
+            raise DevDBError("task_ref must be a string")
+    return {"id": row_id, "currency": currency, "task_ref": task_ref}
 
 
 def _amount(value: object) -> int:
@@ -345,16 +397,37 @@ def _section(title: str, rows: list[dict[str, Any]], *, with_date: bool = False,
         return lines
     for item in rows:
         label = item.get("category") if category else item.get("title")
-        if with_date:
-            lines.append(f"- {label} — {int(item['amount'])} by {item['by_date']}")
+        money = _money(int(item["amount"]), item.get("currency"))
+        if with_date and item.get("by_date"):
+            lines.append(f"- {label} — {money} by {item['by_date']}")
         else:
-            lines.append(f"- {label} — {int(item['amount'])}")
+            lines.append(f"- {label} — {money}")
     lines.append("")
     return lines
 
 
-def _sum(rows: list[dict[str, Any]]) -> int:
-    return sum(int(item.get("amount") or 0) for item in rows)
+def _money(amount: int, currency: object) -> str:
+    """Render minor units. ``12345`` USD is ``$123.45``."""
+
+    code = "USD" if not isinstance(currency, str) or not currency.strip() else currency.strip()
+    sign = "-" if amount < 0 else ""
+    whole, frac = divmod(abs(int(amount)), 100)
+    number = f"{whole}.{frac:02d}"
+    symbols = {"USD": "$", "EUR": "€", "GBP": "£"}
+    symbol = symbols.get(code.upper())
+    if symbol is not None:
+        return f"{sign}{symbol}{number}"
+    return f"{sign}{number} {code}"
+
+
+def _total_money(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return _money(0, "USD")
+    buckets: dict[str, int] = {}
+    for item in rows:
+        code = item.get("currency") if isinstance(item.get("currency"), str) else "USD"
+        buckets[code] = buckets.get(code, 0) + int(item.get("amount") or 0)
+    return ", ".join(_money(amount, code) for code, amount in buckets.items())
 
 
 __all__ = ["API_PREFIX", "ROUTES", "register", "render_markdown"]

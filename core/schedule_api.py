@@ -82,14 +82,18 @@ def compile_schedule_fields(
         else:
             waking = compile_waking(None, prior.get("waking_window"))
         if "resolution" in body:
-            resolution = compile_resolution(body.get("resolution"), None)
+            resolution = compile_resolution(body.get("resolution"))
         else:
-            resolution = compile_resolution(None, prior.get("resolution"))
+            resolution = prior.get("resolution")
         if "free_days" in body:
             free_days = _compile_free_days(body.get("free_days"))
         else:
             free_days = _compile_free_days(prior.get("free_days") or [])
-        free = free_hours_per_week(template, commitments, waking)
+        if "free_hours_per_week" in body:
+            stated = _stated_hours(body.get("free_hours_per_week"))
+        else:
+            stated = prior.get("free_hours_per_week")
+        computed = free_hours_per_week(template, commitments, waking)
     except ValueError as exc:
         raise DevDBError(str(exc)) from exc
     return {
@@ -97,21 +101,43 @@ def compile_schedule_fields(
         "week_template": template,
         "waking_window": waking,
         "resolution": resolution,
-        "free_hours_per_week": free,
+        "free_hours_per_week": stated,
+        "computed_free_hours_per_week": computed,
         "free_days": free_days,
     }
 
 
 def planning_hours(intake: dict[str, Any]) -> float:
-    """Weekly pool the planner should use."""
+    """Weekly pool the planner should use.
 
-    free = intake.get("free_hours_per_week")
-    if isinstance(free, (int, float)) and not isinstance(free, bool):
-        return float(free)
+    The client's ``free_hours_per_week`` wins. A null value falls back to
+    ``computed_free_hours_per_week``, then ``hours_per_week``, then 40.
+    """
+
+    stated = intake.get("free_hours_per_week")
+    if _is_number(stated):
+        return float(stated)
+    computed = intake.get("computed_free_hours_per_week")
+    if _is_number(computed):
+        return float(computed)
     hours = intake.get("hours_per_week")
-    if isinstance(hours, (int, float)) and not isinstance(hours, bool):
+    if _is_number(hours):
         return float(hours)
     return 40.0
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _stated_hours(value: object) -> int | float | None:
+    if value is None:
+        return None
+    if not _is_number(value):
+        raise ValueError("free_hours_per_week must be a number or null")
+    if isinstance(value, float):
+        return value
+    return int(value)
 
 
 def annotate_tasks(doc: dict[str, Any]) -> None:
@@ -720,6 +746,10 @@ def _compile_commitments(raw: object, previous: list[dict[str, Any]]) -> list[di
         if not isinstance(when_text, str):
             raise ValueError("when_text must be a string")
         parsed = parse_when(when_text)
+        rrule = _client_or_parsed(item, "rrule", parsed["rrule"])
+        start_time = _client_or_parsed(item, "start_time", parsed["start_time"])
+        end_time = _client_or_parsed(item, "end_time", parsed["end_time"])
+        on_date = _client_or_parsed(item, "date", parsed["date"])
         if item.get("id") is not None:
             if isinstance(item.get("id"), bool) or not isinstance(item.get("id"), int) or item["id"] < 1:
                 raise ValueError("commitment id must be a positive integer")
@@ -743,16 +773,27 @@ def _compile_commitments(raw: object, previous: list[dict[str, Any]]) -> list[di
                 "id": commitment_id,
                 "title": title.strip(),
                 "kind": kind,
-                "when_text": parsed["when_text"],
-                "rrule": parsed["rrule"],
-                "start_time": parsed["start_time"],
-                "end_time": parsed["end_time"],
-                "date": parsed["date"],
-                "unparsed": parsed["unparsed"],
+                "when_text": when_text,
+                "rrule": rrule,
+                "start_time": start_time,
+                "end_time": end_time,
+                "date": on_date,
+                "unparsed": rrule is None,
                 "by": actor,
             }
         )
     return found
+
+
+def _client_or_parsed(item: dict[str, Any], key: str, parsed: object) -> object:
+    """Keep a field the client sent. Parse ``when_text`` only to fill a gap."""
+
+    if key not in item:
+        return parsed
+    value = item.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string or null")
+    return value
 
 
 def _is_free(intake: dict[str, Any], day: date) -> bool:

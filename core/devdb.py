@@ -979,8 +979,9 @@ def empty_intake(intake_id: str) -> dict[str, Any]:
         "commitments": [],
         "week_template": {name: [] for name in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
         "waking_window": {"start": "07:00", "end": "22:00"},
-        "resolution": "hour",
+        "resolution": None,
         "free_hours_per_week": None,
+        "computed_free_hours_per_week": None,
         "free_days": [],
         "answers": [],
         "progress": {
