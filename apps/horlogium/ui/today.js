@@ -457,11 +457,21 @@
   prevButton.addEventListener("click", function () { shift("previous"); });
   nextButton.addEventListener("click", function () { shift("next"); });
   var profileButton = document.getElementById("profile-toggle") || modeButton;
-  if (profileButton) profileButton.addEventListener("click", function () {
-    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+  function afterProfile() {
     if (view) yearLink.href = yearHref(view.plan);
     if (itemSession) paintLanes();
-  });
+  }
+  if (profileButton && profileButton.tagName === "SELECT") {
+    profileButton.addEventListener("change", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.setProfile(profileButton.value);
+      afterProfile();
+    });
+  } else if (profileButton) {
+    profileButton.addEventListener("click", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+      afterProfile();
+    });
+  }
 
   if (window.HorlogiumLoad) {
     HorlogiumLoad.watchLayout(function () {

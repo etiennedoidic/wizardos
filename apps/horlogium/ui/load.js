@@ -349,6 +349,14 @@
     return profile;
   }
 
+  function setProfile(profile) {
+    if (profile === "phone" || profile === "eink") return applyProfile(profile);
+    document.documentElement.removeAttribute("data-profile");
+    try { localStorage.removeItem(PROFILE_KEY); } catch (err) { /* private window */ }
+    syncProfileButton();
+    return "";
+  }
+
   function toggleProfile() {
     var current = document.documentElement.getAttribute("data-profile");
     return applyProfile(current === "eink" ? "phone" : "eink");
@@ -357,9 +365,29 @@
   function syncProfileButton() {
     var button = document.getElementById("profile-toggle") || document.getElementById("mode-toggle");
     if (!button) return;
-    var eink = document.documentElement.getAttribute("data-profile") === "eink";
+    var profile = document.documentElement.getAttribute("data-profile") || "";
+    if (button.tagName === "SELECT") {
+      button.value = profile === "phone" || profile === "eink" ? profile : "";
+      return;
+    }
+    var eink = profile === "eink";
     button.textContent = eink ? "Phone" : "Eink";
     button.setAttribute("aria-pressed", eink ? "true" : "false");
+  }
+
+  function bindChrome() {
+    var help = document.querySelector(".help-toggle");
+    var hint = document.getElementById("hint");
+    if (help && hint && !help.dataset.bound) {
+      help.dataset.bound = "1";
+      hint.hidden = true;
+      help.addEventListener("click", function () {
+        var open = hint.hidden;
+        hint.hidden = !open;
+        help.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
+    syncProfileButton();
   }
 
   function layoutFromViewport(search) {
@@ -431,11 +459,14 @@
     patchItem: patchItem,
     resolveProfile: resolveProfile,
     applyProfile: applyProfile,
+    setProfile: setProfile,
     toggleProfile: toggleProfile,
     syncProfileButton: syncProfileButton,
+    bindChrome: bindChrome,
     layoutFromViewport: layoutFromViewport,
     applyLayout: applyLayout,
     watchLayout: watchLayout,
     storedProfile: storedProfile
   };
+  bindChrome();
 })(window);

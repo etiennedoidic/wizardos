@@ -41,29 +41,43 @@
     <span class="menu-mark" aria-hidden="true"></span>
     <b>Horlogium</b>
     <span>File</span>
-    <span>View</span>
+    <details class="view-menu">
+      <summary>View</summary>
+      <div class="view-panel">
+        <label for="profile-toggle">Display</label>
+        <select id="profile-toggle">
+          <option value="">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="eink">E-ink</option>
+        </select>
+      </div>
+    </details>
   </header>
   <main class="sheet window">
+    <div class="titlebar">
+      <button type="button" class="close-box" aria-label="Close"></button>
+      <h1 class="title-knockout">Year plan review</h1>
+    </div>
     <header class="mast">
-      <p class="kicker">Horlogium</p>
-      <h1>Year plan review</h1>
       <p id="when" class="when"></p>
       <p id="free-line" class="free-line">0 of 28 free hours</p>
       <p id="sample" class="sample" hidden>Sample data</p>
       <p id="status" class="status" role="status">Loading the plan…</p>
       <p class="quiet">Intake is once a year. Tasks are expanded here, and over the year, not back in intake.</p>
       <nav class="tools" aria-label="Horlogium">
-        <a id="day-link" href="today.html">Today</a>
+        <a id="day-link" href="today.html">Day</a>
         <a id="week-link" href="week.html">Week</a>
         <a id="year-link" href="year.html">Year</a>
-        <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
+        <a href="review.html">Review</a>
       </nav>
     </header>
     <section id="next-months" class="next-months" aria-label="Next 3 months"></section>
     <section id="review-list" class="review-list" aria-label="Tasks"></section>
     <section id="agent-changes" class="agent-changes" hidden></section>
   </main>
-  <div id="decide" class="window" hidden></div>
+  <div id="decide-shade" class="modal-shade" hidden>
+    <div id="decide" class="dialog" role="dialog" aria-modal="true" aria-labelledby="decide-title"></div>
+  </div>
   <script src="review.js" defer></script>
 </body>
 </html>
