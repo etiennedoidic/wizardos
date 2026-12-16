@@ -1,48 +1,52 @@
 {
   "date": "2026-12-11",
+  "resolution": "hour",
   "blocks": [
     {
       "start": "07:00",
       "end": "08:00",
       "title": "Chores",
-      "kind": "task",
+      "kind": "chore",
       "task_id": 12,
       "steps": [
-        {"id": "chore-sweep", "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"},
-        {"id": "chore-bench", "title": "Clear the bench", "minutes": 15, "done": false, "by": "human"}
-      ]
+        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"},
+        {"id": 122, "title": "Clear the bench", "minutes": 15, "done": false, "by": "human"}
+      ],
+      "by": "human"
     },
     {
       "start": "08:00",
       "end": "15:00",
       "title": "Work",
-      "kind": "task",
+      "kind": "work",
       "task_id": 1,
       "steps": [
-        {"id": "work-top", "title": "Flatten the bench top", "minutes": 180, "done": false, "by": "human"},
-        {"id": "work-note", "title": "Note the thickness", "minutes": 15, "done": false, "by": "llm_formatted"}
-      ]
+        {"id": 11, "title": "Flatten the bench top", "minutes": 180, "done": false, "by": "human"},
+        {"id": 12, "title": "Note the thickness", "minutes": 15, "done": false, "by": "llm_formatted"}
+      ],
+      "by": "human"
     },
     {
       "start": "15:00",
       "end": "17:00",
       "title": "Palmwizard",
-      "kind": "task",
+      "kind": "work",
       "task_id": 8,
-      "type": "planning",
       "steps": [
-        {"id": "palm-sheet", "title": "Sketch the year sheet", "minutes": 90, "done": false, "by": "llm_written"}
-      ]
+        {"id": 81, "title": "Sketch the year sheet", "minutes": 90, "done": false, "by": "llm_written"}
+      ],
+      "by": "human"
     },
     {
       "start": "17:00",
-      "end": "",
+      "end": null,
       "title": "Workout",
-      "kind": "task",
+      "kind": "workout",
       "task_id": 11,
       "steps": [
-        {"id": "lift-press", "title": "Three easy sets", "minutes": 30, "done": false, "by": "human"}
-      ]
+        {"id": 111, "title": "Three easy sets", "minutes": 30, "done": false, "by": "human"}
+      ],
+      "by": "human"
     }
   ]
 }

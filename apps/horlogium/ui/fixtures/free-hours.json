@@ -1,3 +1,5 @@
 {
-  "weekly_free_hours": 28
+  "id": "kit-2026",
+  "free_hours_per_week": 28,
+  "resolution": "hour"
 }

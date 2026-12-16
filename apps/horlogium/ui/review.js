@@ -204,6 +204,11 @@
     heading.textContent = "Next 3 months";
     next.appendChild(heading);
     var months = document.createElement("ul");
+    focusItems.sort(function (a, b) {
+      if (a.start < b.start) return -1;
+      if (a.start > b.start) return 1;
+      return String(a.title || "").localeCompare(String(b.title || ""));
+    });
     focusItems.forEach(function (item) {
       var li = document.createElement("li");
       li.textContent = (item.start || "") + " " + (item.title || "Untitled");
@@ -256,7 +261,11 @@
     });
     HorlogiumLoad.getAgentChanges().then(function (result) {
       var root = document.getElementById("agent-changes");
-      var changes = (result.changes || []).filter(function (row) { return String(row.by || "").toLowerCase() === "agent"; });
+      var changes = [];
+      (result.actions || []).forEach(function (row) {
+        var labeled = HorlogiumHome.actionLabel(row);
+        if (labeled) changes.push(labeled);
+      });
       if (!changes.length) return;
       root.hidden = false;
       var heading = document.createElement("h2");
@@ -265,16 +274,25 @@
       var ul = document.createElement("ul");
       changes.forEach(function (change) {
         var li = document.createElement("li");
-        li.textContent = (change.title || "Untitled") + (change.summary ? " — " + change.summary : "");
+        li.textContent = change.title + (change.summary ? " — " + change.summary : "");
         var undo = document.createElement("button");
         undo.type = "button";
         undo.textContent = "Undo";
         undo.addEventListener("click", function () {
-          var fields = {};
-          Object.keys(change.undo || {}).forEach(function (key) { fields[key] = change.undo[key]; });
-          if (fields.base_version == null) fields.base_version = 1;
-          HorlogiumLoad.patchItem(change.id, fields);
-          li.remove();
+          HorlogiumLoad.postUndo(change.id).then(function (reply) {
+            var status = reply ? reply.status : 0;
+            if (status === 409) {
+              var note = li.querySelector(".undo-note");
+              if (!note) {
+                note = document.createElement("span");
+                note.className = "undo-note quiet";
+                li.appendChild(note);
+              }
+              note.textContent = "Changed elsewhere.";
+              return;
+            }
+            if (status >= 200 && status < 300) li.remove();
+          });
         });
         li.appendChild(undo);
         ul.appendChild(li);

@@ -1,8 +1,7 @@
 """Today, week, and the year review.
 
-Peon #3 has not registered the schedule routes. This file's fake server
-speaks the contract ``load.js`` already calls, and ``core.home_view`` is
-the Python copy of the page logic in ``home.js``.
+The fake server speaks the schedule contract from ``peon3/schedule``
+(``619f62e``). ``core.home_view`` is the Python copy of ``home.js``.
 """
 
 import json
@@ -32,9 +31,12 @@ from core.home_view import (  # noqa: E402
     outstanding,
     provenance_marker,
     related_tasks,
+    agent_changes,
+    intake_free_hours,
     seance_availability,
-    step_check_body,
-    undo_patch,
+    step_patch,
+    step_patch_path,
+    undo_status,
     waiting_on,
     workload_hours,
 )
@@ -47,6 +49,7 @@ WEEK = json.loads((UI / "fixtures" / "schedule-week.json").read_text(encoding="u
 class _Log:
     def __init__(self):
         self.checks = []
+        self.undos = []
         self.lock = threading.Lock()
 
 
@@ -83,7 +86,7 @@ class _Handler(BaseHTTPRequestHandler):
             if start == WEEK["start"]:
                 self._json(200, WEEK)
                 return
-            self._json(200, {"start": start, "days": []})
+            self._json(200, {"start": start, "end": start, "dates": [start], "resolution": "hour", "blocks": []})
             return
         if parsed.path == "/api/seance":
             self._send(503, "AI is off\n", "text/plain; charset=utf-8")
@@ -101,6 +104,26 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/oplog":
             with LOG.lock:
                 LOG.checks.append(body)
+            self._json(200, {"ok": True})
+            return
+        if parsed.path.endswith("/undo"):
+            with LOG.lock:
+                LOG.undos.append(parsed.path)
+            self._json(409, {"error": "conflict", "message": "target changed since"})
+            return
+        self._json(404, {"error": "not_found", "message": "no such route"})
+
+    def do_PATCH(self):
+        parsed = urlparse(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._send(400, "not json", "text/plain; charset=utf-8")
+            return
+        if "/steps/" in parsed.path:
+            with LOG.lock:
+                LOG.checks.append({"path": parsed.path, "body": body})
             self._json(200, {"ok": True})
             return
         self._json(404, {"error": "not_found", "message": "no such route"})
@@ -157,23 +180,38 @@ class ScheduleServerTest(unittest.TestCase):
         status, week = _get(self.port, "/api/schedule/week?start=2026-12-07")
         self.assertEqual(status, 200)
         shown = normalize_week(week, "2026-12-07")
+        self.assertEqual(shown["resolution"], "hour")
         self.assertEqual(len(shown["days"]), 7)
         self.assertTrue(shown["days"][1]["empty"])
+        self.assertEqual(shown["days"][4]["date"], "2026-12-11")
         self.assertEqual(shown["days"][4]["strip"], view["strip"])
+        self.assertEqual(shown["buckets"], [])
         status, missing = _get(self.port, "/api/schedule/missing")
         self.assertEqual(status, 404)
         self.assertEqual(missing["error"], "not_found")
 
-    def test_step_toggle_posts_the_oplog(self):
-        body = step_check_body("chore-sweep", "kit-2026", "2026-12-11", True)
-        status, payload = _post(self.port, "/api/oplog", body)
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
+    def test_step_toggle_patches_the_step(self):
+        path = step_patch_path(12, 121)
+        body = step_patch(True)
+        self.assertEqual(path, "/api/tasks/12/steps/121")
+        self.assertEqual(body, {"done": True})
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        data = json.dumps(body).encode("utf-8")
+        conn.request("PATCH", path, body=data, headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        response.read()
+        conn.close()
         with LOG.lock:
             saved = list(LOG.checks)
-        self.assertIn(body, saved)
-        self.assertEqual(body["op"], "check")
-        self.assertEqual(body["row_id"], "chore-sweep")
+        self.assertIn({"path": path, "body": body}, saved)
+
+    def test_undo_conflict_keeps_the_action(self):
+        status, payload = _post(self.port, "/api/llm_actions/901/undo", {})
+        self.assertEqual(status, 409)
+        self.assertEqual(payload["error"], "conflict")
+        self.assertEqual(undo_status(status), "stale")
+        self.assertEqual(undo_status(200), "done")
 
     def test_seance_off_is_a_plain_status(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -189,6 +227,35 @@ class ScheduleServerTest(unittest.TestCase):
 
 
 class HomeLogicTest(unittest.TestCase):
+    def test_week_groups_flat_blocks_and_buckets(self):
+        shown = normalize_week(WEEK, "2026-12-07")
+        self.assertEqual([day["date"] for day in shown["days"]], WEEK["dates"])
+        self.assertEqual(shown["days"][0]["blocks"][0]["title"], "Shop closed")
+        self.assertEqual(shown["days"][2]["blocks"][0]["title"], "Oil the tools")
+        coarse = {
+            "start": "2026-12-07",
+            "end": "2026-12-13",
+            "dates": WEEK["dates"],
+            "resolution": "week",
+            "blocks": [
+                {"start": None, "end": None, "bucket": "2026-W50", "title": "Shop week", "kind": "work", "task_id": 1, "steps": []},
+                {"start": None, "end": None, "bucket": "2026-W50", "title": "Read", "kind": "work", "task_id": 2, "steps": []},
+            ],
+        }
+        grouped = normalize_week(coarse, "2026-12-07")
+        self.assertEqual(grouped["days"], [])
+        self.assertEqual(len(grouped["buckets"]), 1)
+        self.assertEqual(grouped["buckets"][0]["bucket"], "2026-W50")
+        self.assertEqual([block["title"] for block in grouped["buckets"][0]["blocks"]], ["Shop week", "Read"])
+        self.assertEqual(grouped["buckets"][0]["blocks"][0]["start"], "")
+        month = dict(coarse)
+        month["resolution"] = "month"
+        month["blocks"] = [
+            {"start": None, "end": None, "bucket": "2026-12", "title": "December", "kind": "work", "task_id": 1, "steps": []},
+        ]
+        by_month = normalize_week(month, "2026-12-07")
+        self.assertEqual(by_month["buckets"][0]["bucket"], "2026-12")
+
     def test_free_hours_math(self):
         self.assertEqual(free_hours_line(31, 28), "31 of 28 free hours, 3 over")
         self.assertEqual(free_hours_line(20, 28), "20 of 28 free hours, 8 under")
@@ -233,14 +300,19 @@ class HomeLogicTest(unittest.TestCase):
         self.assertEqual(waiting_on(paused), "Waiting on the glue")
         self.assertEqual(waiting_on({"wait": True, "notes": "waiting on the clamp"}), "Waiting on the clamp")
         self.assertEqual(waiting_on({"notes": "a note"}), "")
+        held = {"status": "blocked", "reason": "Waiting on the clamp", "title": "Fit the vise"}
+        self.assertTrue(is_blocked(held, catalog))
+        self.assertEqual(blocked_label(held, catalog), "Blocked")
+        self.assertEqual(waiting_on(held), "Waiting on the clamp")
 
     def test_agent_undo_and_provenance(self):
-        change = json.loads((UI / "fixtures" / "agent-changes.json").read_text(encoding="utf-8"))["changes"][0]
-        patch = undo_patch(change)
-        self.assertEqual(patch["id"], 901)
-        self.assertEqual(patch["fields"]["start"], "2027-03-15")
-        self.assertEqual(patch["fields"]["base_version"], 1)
-        self.assertIsNone(undo_patch({"id": 1, "undo": {}}))
+        rows = json.loads((UI / "fixtures" / "agent-changes.json").read_text(encoding="utf-8"))
+        shown = agent_changes(rows)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0]["id"], 901)
+        self.assertEqual(shown[0]["title"], "tasks/80")
+        self.assertIn("22 March", shown[0]["summary"])
+        self.assertEqual(agent_changes([{"id": 1, "by": "human", "target": "kit-2026/tasks/1", "field": "notes", "after": "x"}]), [])
         self.assertEqual(provenance_marker({"by": "llm_written"})["label"], "✦ drafted")
         self.assertEqual(provenance_marker({"source": "llm_formatted"})["label"], "✦ formatted")
         self.assertEqual(provenance_marker({"provenance": "llm_written"})["title"], "Drafted by a model")
@@ -255,6 +327,12 @@ class HomeLogicTest(unittest.TestCase):
         ]
         titles = [item["title"] for item in next_three_months(items, "2026-12-11")]
         self.assertEqual(titles, ["Today", "Soon"])
+        reversed_items = [
+            {"id": 2, "title": "Later", "start": "2026-12-20"},
+            {"id": 1, "title": "Earlier", "start": "2026-12-18"},
+        ]
+        ordered = [item["title"] for item in next_three_months(reversed_items, "2026-12-11")]
+        self.assertEqual(ordered, ["Earlier", "Later"])
         names = [item["title"] for item in outstanding(items, "2026-12-11")]
         self.assertEqual(names, ["Soon", "Later"])
 
@@ -272,11 +350,20 @@ class HomeLogicTest(unittest.TestCase):
             "relatedTasks",
             "applyDecisionPatches",
             "outstanding",
+            "groupWeek",
+            "actionLabel",
         ):
             self.assertIn("function " + name, home)
         self.assertIn('"/api/schedule/day"', loader)
         self.assertIn('"/api/schedule/week"', loader)
-        self.assertIn('"/api/plan/free-hours"', loader)
+        self.assertIn('"/api/intake/"', loader)
+        self.assertIn("free_hours_per_week", loader)
+        self.assertNotIn('"/api/plan/free-hours"', loader)
+        self.assertIn('"/api/llm_actions"', loader)
+        self.assertIn('"/undo"', loader)
+        self.assertIn('"/api/tasks/"', loader)
+        self.assertIn('"/steps/"', loader)
+        self.assertNotIn('"/api/plan/agent-changes"', loader)
         self.assertIn('"/api/seance"', loader)
         self.assertIn('"/api/grimoire/inbox"', loader)
         self.assertIn("fixtures/schedule-day.json", loader)
@@ -297,9 +384,17 @@ class HomeLogicTest(unittest.TestCase):
         self.assertNotIn("border-radius: 4", skin)
         mirror = (ROOT / "core" / "home_view.py").read_text(encoding="utf-8")
         self.assertIn("GET /api/schedule/day", mirror)
-        self.assertIn("GET /api/plan/free-hours", mirror)
+        self.assertIn("free_hours_per_week", mirror)
+        self.assertIn("GET /api/llm_actions", mirror)
+        self.assertNotIn("GET /api/plan/free-hours", mirror)
+        review = (UI / "review.js").read_text(encoding="utf-8")
+        self.assertIn("focusItems.sort", review)
+        self.assertIn("postUndo", review)
+        self.assertIn("background-blend-mode: multiply", skin)
         self.assertNotIn("plan_items", (ROOT / "core" / "horlogium.py").read_text(encoding="utf-8"))
         self.assertEqual(format_strip(DAY["blocks"]), "Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–")
+        intake = json.loads((UI / "fixtures" / "free-hours.json").read_text(encoding="utf-8"))
+        self.assertEqual(intake_free_hours(intake), 28)
 
 
 if __name__ == "__main__":

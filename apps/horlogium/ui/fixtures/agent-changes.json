@@ -1,16 +1,11 @@
-{
-  "changes": [
-    {
-      "id": 901,
-      "task_id": 80,
-      "title": "Sketch the bench joint",
-      "by": "agent",
-      "summary": "Moved the first session to 22 March",
-      "undo": {
-        "start": "2027-03-15",
-        "end": "2027-03-15",
-        "base_version": 1
-      }
-    }
-  ]
-}
+[
+  {
+    "id": 901,
+    "at": "2026-12-11T15:00:00Z",
+    "target": "kit-2026/tasks/80",
+    "field": "notes",
+    "before": "Sketch the bench joint on 15 March",
+    "after": "Sketch the bench joint on 22 March",
+    "by": "llm_written"
+  }
+]

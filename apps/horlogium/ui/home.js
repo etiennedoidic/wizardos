@@ -95,7 +95,7 @@
 
   function waitingOn(item) {
     if (!item) return "";
-    var value = text(item.wait_text);
+    var value = text(item.reason) || text(item.wait_text);
     if (!value && isWait(item)) value = text(item.notes);
     if (!value) return "";
     if (value.toLowerCase().indexOf("waiting on ") === 0) return value.charAt(0).toUpperCase() + value.slice(1);
@@ -104,6 +104,7 @@
 
   function isBlocked(item, catalog) {
     if (!item) return false;
+    if (text(item.status).toLowerCase() === "blocked") return true;
     if (isWait(item)) return true;
     var deps = depIds(item);
     if (!deps.length) return false;
@@ -287,7 +288,20 @@
     if (mark) title.appendChild(mark);
     row.appendChild(when);
     row.appendChild(title);
-    if (block.task_id != null) {
+    if (isBlocked(block)) {
+      var flag = document.createElement("span");
+      flag.className = "blocked";
+      flag.textContent = "Blocked";
+      title.appendChild(flag);
+      var reason = waitingOn(block);
+      if (reason) {
+        var line = document.createElement("p");
+        line.className = "waiting";
+        line.textContent = reason;
+        row.appendChild(line);
+      }
+    }
+    if (block.task_id != null && !isBlocked(block)) {
       var open = button("open-steps", "Steps", function () {
         state.openTask = block;
         paintSteps(state);
@@ -343,14 +357,7 @@
       var li = document.createElement("li");
       var check = button("step", step.title, function () {
         var next = !step.done;
-        var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "kit-2026";
-        global.HorlogiumLoad.postCheck({
-          op: "check",
-          plan: plan,
-          row_id: String(step.id),
-          date: state.date,
-          done: next
-        }).then(function (result) {
+        global.HorlogiumLoad.postCheck(block.task_id, step.id, next).then(function (result) {
           if (!result || result.state !== "ok") {
             step.done = next;
             sampleLine("Checks on this page are not saved.");
@@ -457,10 +464,25 @@
     root.appendChild(list);
   }
 
+  function actionLabel(record) {
+    if (!record || record.id == null) return null;
+    if (text(record.by).toLowerCase() === "human") return null;
+    var target = text(record.target);
+    var rest = target.indexOf("/") === -1 ? target : target.slice(target.indexOf("/") + 1);
+    var field = text(record.field);
+    var after = text(record.after);
+    var summary = field && after ? field + ": " + after : (after || field);
+    return { id: record.id, title: rest || "Change", summary: summary, by: record.by };
+  }
+
   function paintAgent(state) {
     var root = document.getElementById("agent-changes");
     if (!root) return;
-    var changes = (state.changes || []).filter(function (row) { return text(row.by).toLowerCase() === "agent"; });
+    var changes = [];
+    (state.actions || []).forEach(function (row) {
+      var labeled = actionLabel(row);
+      if (labeled) changes.push(labeled);
+    });
     if (!changes.length) {
       root.hidden = true;
       root.replaceChildren();
@@ -474,16 +496,25 @@
     var list = document.createElement("ul");
     changes.forEach(function (change) {
       var li = document.createElement("li");
-      li.appendChild(document.createTextNode((change.title || "Untitled") + (change.summary ? " — " + change.summary : "")));
+      li.appendChild(document.createTextNode(change.title + (change.summary ? " — " + change.summary : "")));
       li.appendChild(button("undo-agent", "Undo", function () {
-        var undo = change.undo || {};
-        var fields = {};
-        Object.keys(undo).forEach(function (key) { fields[key] = undo[key]; });
-        if (fields.base_version == null) fields.base_version = 1;
-        global.HorlogiumLoad.patchItem(change.id, fields).then(function (result) {
-          if (!result || result.status < 200 || result.status >= 300) sampleLine("Edits on this page are not saved.");
-          change.by = "human";
-          paintAgent(state);
+        global.HorlogiumLoad.postUndo(change.id).then(function (result) {
+          var status = result ? result.status : 0;
+          if (status === 409) {
+            var note = li.querySelector(".undo-note");
+            if (!note) {
+              note = document.createElement("span");
+              note.className = "undo-note quiet";
+              li.appendChild(note);
+            }
+            note.textContent = "Changed elsewhere.";
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            sampleLine("Edits on this page are not saved.");
+            return;
+          }
+          li.remove();
         });
       }));
       list.appendChild(li);
@@ -507,7 +538,7 @@
     var status = document.getElementById("status");
     if (status) {
       status.classList.remove("is-error");
-      status.textContent = state.free ? "Free day." : (state.blocks.length ? formatStrip(state.blocks) : "Nothing on this day.");
+      status.textContent = state.free ? "Free day." : (state.blocks.length ? "" : "Nothing on this day.");
     }
     if (global.HorlogiumPlan && state.date) {
       var when = document.getElementById("when");
@@ -528,7 +559,7 @@
       date: date,
       blocks: [],
       items: [],
-      changes: [],
+      actions: [],
       seance: "off",
       free: !!freeDays[date],
       showOutstanding: false,
@@ -543,7 +574,8 @@
       state.seance = seanceAvailability(status);
       if (!state.blocks.length && !state.free) paintTools(document.getElementById("day-tools"), state);
     });
-    global.HorlogiumLoad.getScheduleDay(date).then(function (result) {
+    var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
+    global.HorlogiumLoad.getScheduleDay(date, plan).then(function (result) {
       var body = result.body || { blocks: [] };
       state.blocks = body.blocks || [];
       state.sample = !!result.sample;
@@ -560,10 +592,66 @@
       });
     }
     global.HorlogiumLoad.getAgentChanges().then(function (result) {
-      state.changes = result.changes || [];
+      state.actions = result.actions || [];
       paintAgent(state);
     });
     global.HorlogiumHome._dayState = state;
+  }
+
+  function weekLine(block) {
+    var clock = "";
+    if (!(text(block.bucket) && !text(block.start))) {
+      var start = formatHour(block.start, true);
+      if (start) {
+        clock = " " + (text(block.end) ? start + "–" + formatHour(block.end, true) : start + "–");
+      }
+    }
+    var extra = "";
+    if (isBlocked(block)) extra = " Blocked" + (waitingOn(block) ? " · " + waitingOn(block) : "");
+    return block.title + clock + extra;
+  }
+
+  function groupWeek(body, start) {
+    body = body || {};
+    var resolution = text(body.resolution) || "hour";
+    var monday = text(body.start) || text(start);
+    var dates = Array.isArray(body.dates) ? body.dates.filter(Boolean).slice() : [];
+    if (!dates.length && monday && global.HorlogiumPlan) {
+      HorlogiumPlan.eachIso(monday, HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(monday), 6))).forEach(function (iso) {
+        dates.push(iso);
+      });
+    }
+    var blocks = Array.isArray(body.blocks) ? body.blocks : [];
+    if (resolution === "week" || resolution === "month") {
+      var order = [];
+      var grouped = {};
+      blocks.forEach(function (block) {
+        var key = text(block && block.bucket);
+        if (!grouped[key]) {
+          grouped[key] = [];
+          order.push(key);
+        }
+        grouped[key].push(block);
+      });
+      return {
+        resolution: resolution,
+        dates: dates,
+        days: [],
+        buckets: order.map(function (key) { return { bucket: key, blocks: grouped[key] }; })
+      };
+    }
+    var byDate = {};
+    blocks.forEach(function (block) {
+      var key = text(block && block.date).slice(0, 10);
+      if (!byDate[key]) byDate[key] = [];
+      byDate[key].push(block);
+    });
+    return {
+      resolution: resolution,
+      dates: dates,
+      days: dates.map(function (iso) { return { date: iso, blocks: byDate[iso] || [] }; }),
+      buckets: []
+    };
   }
 
   function paintWeek(state) {
@@ -617,11 +705,28 @@
         day.blocks.forEach(function (block) {
           var row = document.createElement("p");
           row.className = "block";
-          row.textContent = block.title + " " + (text(block.end) ? formatHour(block.start, true) + "–" + formatHour(block.end, true) : formatHour(block.start, true) + "–");
+          row.textContent = weekLine(block);
           list.appendChild(row);
         });
         section.appendChild(list);
       }
+      root.appendChild(section);
+    });
+    (state.buckets || []).forEach(function (bucket) {
+      var section = document.createElement("section");
+      section.className = "week-day week-bucket";
+      var heading = document.createElement("h2");
+      heading.textContent = bucket.bucket || "Unbucketed";
+      section.appendChild(heading);
+      var list = document.createElement("div");
+      list.className = "timeline";
+      (bucket.blocks || []).forEach(function (block) {
+        var row = document.createElement("p");
+        row.className = "block";
+        row.textContent = weekLine(block);
+        list.appendChild(row);
+      });
+      section.appendChild(list);
       root.appendChild(section);
     });
   }
@@ -630,24 +735,16 @@
     var day = global.HorlogiumPlan ? HorlogiumPlan.selectedDate() : new Date();
     var bounds = global.HorlogiumPlan ? HorlogiumPlan.weekBounds(day) : { start: day };
     var start = global.HorlogiumPlan ? HorlogiumPlan.iso(bounds.start) : "";
-    var state = { days: [], seance: "off" };
+    var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
+    var state = { days: [], buckets: [], seance: "off" };
     global.HorlogiumLoad.probeSeance().then(function (status) {
       state.seance = seanceAvailability(status);
       paintWeek(state);
     });
-    global.HorlogiumLoad.getScheduleWeek(start).then(function (result) {
-      var body = result.body || {};
-      var byDate = {};
-      (body.days || []).forEach(function (row) { if (row && row.date) byDate[row.date] = row.blocks || []; });
-      var days = [];
-      if (global.HorlogiumPlan && start) {
-        HorlogiumPlan.eachIso(start, HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(start), 6))).forEach(function (iso) {
-          days.push({ date: iso, blocks: byDate[iso] || [] });
-        });
-      } else {
-        days = body.days || [];
-      }
-      state.days = days;
+    global.HorlogiumLoad.getScheduleWeek(start, plan).then(function (result) {
+      var grouped = groupWeek(result.body || {}, start);
+      state.days = grouped.days;
+      state.buckets = grouped.buckets;
       if (result.sample) sampleLine("");
       paintWeek(state);
     });
@@ -830,6 +927,8 @@
     formatStrip: formatStrip,
     provenanceMarker: provenanceMarker,
     isBlocked: isBlocked,
+    groupWeek: groupWeek,
+    actionLabel: actionLabel,
     blockedLabel: blockedLabel,
     waitingOn: waitingOn,
     isPlanning: isPlanning,

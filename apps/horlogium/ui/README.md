@@ -260,20 +260,25 @@ empty path as `today.html`. A shell that wants Today as home should open
 `/apps/horlogium/ui/` or `/apps/horlogium/ui/index.html`.
 
 The day is time blocks from `GET /api/schedule/day?date=YYYY-MM-DD`:
-`{date, blocks:[{start, end, title, kind, task_id, steps:[{id, title, minutes, done, by}]}]}`.
-`start` and `end` are `HH:MM`. An empty `end` is an open block.
+`{date, resolution, blocks:[{start, end, title, kind, task_id, steps:[{id, title, minutes, done, by}]}]}`.
+`start` and `end` are `HH:MM`. A null `end` is an open block.
 Phone and mobile show a vertical timeline. Desktop shows the one-line
 strip (`Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–`) and the
-list under it. A block with a `task_id` opens that block's steps. A
-step check is `POST /api/oplog` (`op` `check`, `row_id` the step id).
+list under it. That strip is the only summary line. A block with a
+`task_id` opens that block's steps. A step check is
+`PATCH /api/tasks/{task_id}/steps/{step_id}` with `{done}`.
 `PATCH /api/plan/items` changes the plan item, not the step.
 
-The week uses `GET /api/schedule/week?start=YYYY-MM-DD` (the Monday),
-`{start, days:[{date, blocks}]}`. Each day has the same blocks.
+The week uses `GET /api/schedule/week?start=YYYY-MM-DD` (the Monday):
+`{start, end, dates, resolution, blocks}`. `blocks` is one flat list
+and each block has `date`. The page groups by date. At `resolution`
+`week` or `month`, `start` and `end` are null and `bucket` is set, and
+the page renders those blocks by bucket. Pass `intake_id` when the plan
+id is known; Peon #3 requires it.
 
-A 404, a network failure, or a body without `blocks` or `days` falls
-back to `fixtures/schedule-day.json` and `fixtures/schedule-week.json`.
-The bordered Sample data label stays. An empty `blocks` list is a real
+A 404, a network failure, or a body without `blocks` falls back to
+`fixtures/schedule-day.json` and `fixtures/schedule-week.json`. The
+bordered Sample data label stays. An empty `blocks` list is a real
 empty day, not the fixture.
 
 ## Empty day
@@ -299,27 +304,29 @@ After intake, open `/apps/horlogium/ui/review.html?plan=<intake id>`.
 That is the URL for the intake form to call. The page restacks tasks
 with Up, Down, and a drag grip, edits `hours`, and sets `h_per_week`
 with a weekly or daily unit. The line is the weekly workload of tasks
-that cover the focus week, against `GET /api/plan/free-hours?intake_id=`
-which is pending and assumed to return `{weekly_free_hours}`. The
-fixture is 28, so the line can read `31 of 28 free hours, 3 over`.
-Next 3 months lists tasks that start within 92 days. Intake is once a
-year; the page says tasks are expanded here, not back in intake. Writes
-are `PATCH /api/plan/items/{id}`.
+that cover the focus week, against `free_hours_per_week` on
+`GET /api/intake/{id}`. The fixture is 28, so the line can read
+`31 of 28 free hours, 3 over`. Next 3 months lists tasks that start
+within 92 days, sorted by date. Intake is once a year; the page says
+tasks are expanded here, not back in intake. Writes are
+`PATCH /api/plan/items/{id}`.
 
 ## Provenance, blocked, and a decision
 
 `by`, `source`, or `provenance` of `llm_written` is a small
 `✦ drafted` marker. `llm_formatted` is `✦ formatted`. Human text has
-no marker. `by` `agent` is not that marker. Those rows are Changes by
-agent, each with Undo: `PATCH /api/plan/items/{id}` using the stored
-`undo` fields and `base_version`. The list is
-`GET /api/plan/agent-changes`, pending, with
-`fixtures/agent-changes.json` as the fallback.
+no marker. Agent edits are `GET /api/llm_actions`: a JSON list of
+`{id, at, target, field, before, after, by}`, or `{actions:[]}` if
+wrapped. Human rows are skipped. Undo is
+`POST /api/llm_actions/{id}/undo`. HTTP 409 means the target changed:
+the row stays and the page says "Changed elsewhere." The fixture is
+`fixtures/agent-changes.json`.
 
-A task is Blocked when `depends_on` is not done (a predecessor that is
-not in the loaded range counts as not done) or a wait is active.
-`wait_text`, or `notes` when a wait is active, is shown as
-`Waiting on X`.
+A task is Blocked when `status` is `blocked`, when `depends_on` is not
+done (a predecessor that is not in the loaded range counts as not done),
+or a wait is active. `reason` is shown with the Blocked label, for
+example `Waiting on X`. `wait_text`, or `notes` when a wait is active,
+is the same line when there is no `reason`.
 
 Marking a planning task done (`type` `planning` or `plan`) asks
 "What did you decide?". Submit saves `POST /api/grimoire/inbox` with

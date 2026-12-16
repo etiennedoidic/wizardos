@@ -5,29 +5,27 @@ them. ``apps/horlogium/ui/home.js`` copies these functions. Keep the
 two in step.
 
 * ``GET /api/schedule/day?date=YYYY-MM-DD`` returns
-  ``{date, blocks}``. Each block is ``start``, ``end``, ``title``,
-  ``kind``, ``task_id``, and ``steps``. ``start`` and ``end`` are
-  ``HH:MM`` clock times. An empty ``end`` is an open block
-  (``Workout 5–``).
-* ``GET /api/schedule/week?start=YYYY-MM-DD`` returns ``{start, days}``.
-  ``start`` is the Monday. Each day is ``{date, blocks}`` with the
-  same blocks. A day with no blocks is empty.
-* Step check-off is the oplog Horlogium already owns:
-  ``POST /api/oplog`` with ``op`` ``check``, ``row_id`` the step id,
-  ``date``, and ``done``. ``PATCH /api/plan/items`` changes the plan
-  item (move, rank, hours, notes), not the step.
-* ``GET /api/plan/free-hours?intake_id=`` is pending. The assumed body
-  is ``{weekly_free_hours: 28}``.
-* ``POST /api/schedule/day`` with ``{date, free: true}`` is the assumed
-  Free-day save. It is pending.
+  ``{date, resolution, blocks}``. A block is ``start``, ``end``,
+  ``title``, ``kind``, ``task_id``, and ``steps``. Clock times are
+  ``HH:MM``. A null ``end`` is an open block (``Workout 5–``).
+* ``GET /api/schedule/week?start=YYYY-MM-DD`` returns
+  ``{start, end, dates, resolution, blocks}``. ``blocks`` is one flat
+  list; each block carries ``date``. This module groups that list by
+  date. At ``resolution`` ``week`` or ``month``, ``start`` and ``end``
+  are null and ``bucket`` is set, and the blocks are grouped by bucket.
+* A step check is ``PATCH /api/tasks/{task_id}/steps/{step_id}``
+  with ``{done}``.
+* Free hours are ``free_hours_per_week`` on ``GET /api/intake/{id}``.
+* ``POST /api/schedule/day`` with ``{date, free: true}`` marks a free day.
 * ``POST /api/seance`` is Seance (``peon2/seance``). HTTP 404 or 503
   (including ``WOS_AI=off``) leaves the button disabled: AI is off.
 * A planning decision is ``POST /api/grimoire/inbox`` with
   ``{task_id, title, body}``. When that route is missing, the note is
   ``PATCH /api/plan/items/{id}`` ``notes``. Related updates wait for
   Apply.
-* Agent undo is ``PATCH /api/plan/items/{id}`` with the stored
-  ``undo`` fields and ``base_version``.
+* Agent edits are ``GET /api/llm_actions``. Undo is
+  ``POST /api/llm_actions/{id}/undo``. HTTP 409 means the target
+  changed: the row stays.
 """
 
 from __future__ import annotations
@@ -170,7 +168,11 @@ def normalize_block(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "kind": _text(raw.get("kind")) or "task",
         "task_id": task,
         "steps": steps,
-        "date": _text(raw.get("date")),
+        "date": _text(raw.get("date"))[:10],
+        "bucket": _text(raw.get("bucket")),
+        "status": _text(raw.get("status")).lower(),
+        "reason": _text(raw.get("reason")),
+        "wait": raw.get("wait") is True,
         "by": _text(raw.get("by")),
         "source": _text(raw.get("source")),
         "provenance": _text(raw.get("provenance")),
@@ -201,41 +203,88 @@ def normalize_day(payload: Mapping[str, Any] | None, day: str = "") -> dict[str,
     }
 
 
+def _week_dates(payload: Mapping[str, Any], monday: str) -> list[str]:
+    raw = payload.get("dates")
+    if isinstance(raw, list):
+        found = [_text(item)[:10] for item in raw if _text(item)]
+        if found:
+            return found
+    if not monday:
+        return []
+    cursor = date.fromisoformat(monday)
+    return [(cursor + timedelta(days=offset)).isoformat() for offset in range(7)]
+
+
+def _prepared_blocks(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw_blocks = payload.get("blocks")
+    if not isinstance(raw_blocks, list):
+        return []
+    found = []
+    for raw in raw_blocks:
+        if not isinstance(raw, Mapping):
+            continue
+        norm = normalize_block(raw)
+        if not norm:
+            continue
+        found.append(norm)
+    return found
+
+
 def normalize_week(payload: Mapping[str, Any] | None, start: str = "") -> dict[str, Any]:
-    """Seven days from Monday. Missing days in the payload are empty."""
+    """Group a flat ``blocks`` list by date, or by ``bucket`` when coarse.
 
-    monday = _text(start)
-    if isinstance(payload, Mapping) and _text(payload.get("start")):
-        monday = _text(payload.get("start"))
-    by_date: dict[str, list[Any]] = {}
-    if isinstance(payload, Mapping):
-        days = payload.get("days")
-        if isinstance(days, list):
-            for day in days:
-                if not isinstance(day, Mapping):
-                    continue
-                by_date[_text(day.get("date"))] = day.get("blocks") if isinstance(day.get("blocks"), list) else []
-    days_out = []
-    if monday:
-        cursor = date.fromisoformat(monday)
-        for _ in range(7):
-            iso = cursor.isoformat()
-            norm = normalize_day({"date": iso, "blocks": by_date.get(iso, [])}, iso)
-            days_out.append(norm)
-            cursor += timedelta(days=1)
-    return {"start": monday, "days": days_out}
+    ``resolution`` ``week`` or ``month`` has null clock times. Those
+    blocks are rendered by ``bucket``, not by the clock.
+    """
 
-
-def step_check_body(step_id: Any, plan: str, day: str, done: bool) -> dict[str, Any]:
-    """Oplog body for a step. ``row_id`` is the step id."""
-
+    body = payload if isinstance(payload, Mapping) else {}
+    monday = _text(body.get("start")) or _text(start)
+    dates = _week_dates(body, monday)
+    end = _text(body.get("end")) or (dates[-1] if dates else "")
+    resolution = _text(body.get("resolution")) or "hour"
+    blocks = _prepared_blocks(body)
+    if resolution in {"week", "month"}:
+        order: list[str] = []
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for block in blocks:
+            key = block.get("bucket") or ""
+            if key not in grouped:
+                grouped[key] = []
+                order.append(key)
+            grouped[key].append(block)
+        return {
+            "start": monday,
+            "end": end,
+            "dates": dates,
+            "resolution": resolution,
+            "days": [],
+            "buckets": [{"bucket": key, "blocks": grouped[key]} for key in order],
+        }
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    for block in blocks:
+        by_date.setdefault(block.get("date") or "", []).append(block)
+    days_out = [
+        normalize_day({"date": iso, "resolution": resolution, "blocks": by_date.get(iso, [])}, iso)
+        for iso in dates
+    ]
     return {
-        "op": "check",
-        "plan": plan or "kit-2026",
-        "row_id": str(step_id),
-        "date": day,
-        "done": bool(done),
+        "start": monday,
+        "end": end,
+        "dates": dates,
+        "resolution": resolution,
+        "days": days_out,
+        "buckets": [],
     }
+
+
+def step_patch(done: bool) -> dict[str, bool]:
+    """Body for ``PATCH /api/tasks/{task_id}/steps/{step_id}``."""
+
+    return {"done": bool(done)}
+
+
+def step_patch_path(task_id: Any, step_id: Any) -> str:
+    return f"/api/tasks/{task_id}/steps/{step_id}"
 
 
 def free_day_body(day: str) -> dict[str, Any]:
@@ -350,38 +399,53 @@ def provenance_marker(record: Mapping[str, Any] | None) -> dict[str, str] | None
 
 
 def agent_changes(records: list[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
-    """Records with ``by`` ``agent``. Each keeps its ``undo`` body."""
+    """Rows from ``GET /api/llm_actions``. Human rows are not listed.
+
+    ``target`` is ``<intake>/tasks/<id>`` (or a step or commitment).
+    The summary is ``field: after``.
+    """
 
     found = []
     for record in records or []:
-        if not isinstance(record, Mapping):
+        if not isinstance(record, Mapping) or record.get("id") is None:
             continue
-        if _text(record.get("by")).lower() != "agent":
+        if _text(record.get("by")).lower() == "human":
             continue
-        undo = record.get("undo") if isinstance(record.get("undo"), Mapping) else {}
+        target = _text(record.get("target"))
+        rest = target.split("/", 1)[1] if "/" in target else target
+        field = _text(record.get("field"))
+        after = _text(record.get("after"))
+        if field and after:
+            summary = field + ": " + after
+        else:
+            summary = after or field
         found.append(
             {
                 "id": record.get("id"),
-                "title": _text(record.get("title")) or "Untitled",
-                "summary": _text(record.get("summary")),
-                "undo": dict(undo),
+                "title": rest or "Change",
+                "summary": summary,
+                "by": _text(record.get("by")),
             }
         )
     return found
 
 
-def undo_patch(change: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """PATCH fields that revert one agent change. Empty undo is None."""
+def undo_status(status: int | None) -> str:
+    """``stale`` on HTTP 409 keeps the action. ``done`` may remove it."""
 
-    if not isinstance(change, Mapping):
+    if status == 409:
+        return "stale"
+    if isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300:
+        return "done"
+    return "failed"
+
+
+def intake_free_hours(payload: Mapping[str, Any] | None) -> float | None:
+    """``free_hours_per_week`` from ``GET /api/intake/{id}``."""
+
+    if not isinstance(payload, Mapping):
         return None
-    undo = change.get("undo")
-    if not isinstance(undo, Mapping) or not undo:
-        return None
-    fields = {key: undo[key] for key in undo if key != "id"}
-    if "base_version" not in fields:
-        fields["base_version"] = 1
-    return {"id": change.get("id"), "fields": fields}
+    return _number(payload.get("free_hours_per_week"))
 
 
 def _dep_ids(item: Mapping[str, Any]) -> list[str]:
@@ -402,11 +466,11 @@ def _is_wait(item: Mapping[str, Any]) -> bool:
 
 
 def waiting_on(item: Mapping[str, Any] | None) -> str:
-    """``Waiting on X`` from ``wait_text``, else the notes when a wait is active."""
+    """``Waiting on X`` from ``reason``, else ``wait_text`` or the notes."""
 
     if not isinstance(item, Mapping):
         return ""
-    text = _text(item.get("wait_text"))
+    text = _text(item.get("reason")) or _text(item.get("wait_text"))
     if not text and _is_wait(item):
         text = _text(item.get("notes"))
     if not text:
@@ -417,7 +481,7 @@ def waiting_on(item: Mapping[str, Any] | None) -> str:
 
 
 def is_blocked(item: Mapping[str, Any] | None, catalog: list[Mapping[str, Any]] | None = None) -> bool:
-    """True when ``depends_on`` is not done, or a wait is active.
+    """True when ``status`` is ``blocked``, ``depends_on`` is not done, or a wait is active.
 
     A predecessor that is not in the catalog has not been seen done,
     so the item stays blocked. Every loaded occurrence of that task
@@ -426,6 +490,8 @@ def is_blocked(item: Mapping[str, Any] | None, catalog: list[Mapping[str, Any]] 
 
     if not isinstance(item, Mapping):
         return False
+    if _text(item.get("status")).lower() == "blocked":
+        return True
     if _is_wait(item):
         return True
     deps = _dep_ids(item)

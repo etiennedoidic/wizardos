@@ -186,45 +186,51 @@
     });
   }
 
-  /* GET /api/schedule/day?date=YYYY-MM-DD → {date, blocks}.
-     A 404 or a non-JSON body is the fixture, filtered to that date.
+  /* GET /api/schedule/day?date= → {date, resolution, blocks}.
+     A 404 or a body without blocks is the fixture, filtered to that date.
      An empty block list is a real empty day. */
-  function getScheduleDay(day) {
-    var url = api("/api/schedule/day" + query({ date: day }));
+  function getScheduleDay(day, intakeId) {
+    var url = api("/api/schedule/day" + query({ date: day, intake_id: intakeId || "" }));
     return readJsonOk(url).then(function (result) {
       if (result && result.state === "ok" && result.body && Array.isArray(result.body.blocks)) {
         return { state: "ok", body: result.body, sample: false };
       }
       return readJsonOk(FIXTURE_DAY).then(function (fix) {
-        var body = fix && fix.state === "ok" ? fix.body : { date: day, blocks: [] };
-        if (!body || !Array.isArray(body.blocks)) body = { date: day, blocks: [] };
+        var body = fix && fix.state === "ok" ? fix.body : { date: day, resolution: "hour", blocks: [] };
+        if (!body || !Array.isArray(body.blocks)) body = { date: day, resolution: "hour", blocks: [] };
         var blocks = body.date && day && body.date !== day ? [] : body.blocks;
-        return { state: "fallback", body: { date: day, blocks: blocks }, sample: true };
+        return {
+          state: "fallback",
+          body: { date: day, resolution: body.resolution || "hour", blocks: blocks },
+          sample: true
+        };
       });
     });
   }
 
-  /* GET /api/schedule/week?start=YYYY-MM-DD → {start, days:[{date, blocks}]}. */
-  function getScheduleWeek(start) {
-    var url = api("/api/schedule/week" + query({ start: start }));
+  /* GET /api/schedule/week?start= → {start, end, dates, resolution, blocks}.
+     blocks is one flat list. The page groups it. */
+  function getScheduleWeek(start, intakeId) {
+    var url = api("/api/schedule/week" + query({ start: start, intake_id: intakeId || "" }));
     return readJsonOk(url).then(function (result) {
-      if (result && result.state === "ok" && result.body && Array.isArray(result.body.days)) {
+      if (result && result.state === "ok" && result.body && Array.isArray(result.body.blocks)) {
         return { state: "ok", body: result.body, sample: false };
       }
       return readJsonOk(FIXTURE_WEEK).then(function (fix) {
-        var body = fix && fix.state === "ok" ? fix.body : { start: start, days: [] };
+        var body = fix && fix.state === "ok" ? fix.body : { start: start, resolution: "hour", blocks: [] };
+        if (!body || !Array.isArray(body.blocks)) body = { start: start, resolution: "hour", blocks: [] };
         return { state: "fallback", body: body, sample: true };
       });
     });
   }
 
-  /* Step check-off uses the oplog Horlogium already owns.
-     PATCH /api/plan/items changes the plan item, not the step. */
-  function postCheck(fields) {
-    return read(api("/api/oplog"), "json", {
-      method: "POST",
+  /* PATCH /api/tasks/{task_id}/steps/{step_id} with {done}. */
+  function postCheck(taskId, stepId, done) {
+    var url = api("/api/tasks/" + encodeURIComponent(taskId) + "/steps/" + encodeURIComponent(stepId));
+    return read(url, "json", {
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(fields || {})
+      body: JSON.stringify({ done: !!done })
     });
   }
 
@@ -262,29 +268,53 @@
     });
   }
 
-  /* GET /api/plan/free-hours is pending. The fixture is 28. */
+  /* free_hours_per_week on GET /api/intake/{id}. The fixture is 28. */
   function getFreeHours(plan) {
-    var url = api("/api/plan/free-hours" + query({ intake_id: plan || "" }));
+    var url = api("/api/intake/" + encodeURIComponent(plan || ""));
     return readJsonOk(url).then(function (result) {
-      if (result && result.state === "ok" && result.body && typeof result.body.weekly_free_hours === "number") {
-        return { state: "ok", hours: result.body.weekly_free_hours, sample: false };
+      if (result && result.state === "ok" && result.body && typeof result.body.free_hours_per_week === "number") {
+        return { state: "ok", hours: result.body.free_hours_per_week, sample: false };
       }
       return readJsonOk(FIXTURE_FREE).then(function (fix) {
-        var hours = fix && fix.body && typeof fix.body.weekly_free_hours === "number" ? fix.body.weekly_free_hours : 28;
+        var hours = fix && fix.body && typeof fix.body.free_hours_per_week === "number" ? fix.body.free_hours_per_week : 28;
         return { state: "fallback", hours: hours, sample: true };
       });
     });
   }
 
+  function actionList(body) {
+    if (Array.isArray(body)) return body;
+    if (body && Array.isArray(body.actions)) return body.actions;
+    return null;
+  }
+
+  /* GET /api/llm_actions. 619f62e stores a JSON list and does not
+     register GET; a list or {actions:[]} both parse. */
   function getAgentChanges() {
-    return readJsonOk(api("/api/plan/agent-changes")).then(function (result) {
-      if (result && result.state === "ok" && result.body && Array.isArray(result.body.changes)) {
-        return { state: "ok", changes: result.body.changes, sample: false };
-      }
+    return readJsonOk(api("/api/llm_actions")).then(function (result) {
+      var actions = result && result.state === "ok" ? actionList(result.body) : null;
+      if (actions) return { state: "ok", actions: actions, sample: false };
       return readJsonOk(FIXTURE_AGENT).then(function (fix) {
-        var changes = fix && fix.body && Array.isArray(fix.body.changes) ? fix.body.changes : [];
-        return { state: "fallback", changes: changes, sample: true };
+        var listed = fix ? actionList(fix.body) : null;
+        return { state: "fallback", actions: listed || [], sample: true };
       });
+    });
+  }
+
+  /* POST /api/llm_actions/{id}/undo. HTTP 409 means the target changed. */
+  function postUndo(id) {
+    var url = api("/api/llm_actions/" + encodeURIComponent(id) + "/undo");
+    return fetch(url, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        return { status: res.status, text: text };
+      });
+    }, function () {
+      return { status: 0, text: "" };
     });
   }
 
@@ -454,6 +484,7 @@
     postSeance: postSeance,
     getFreeHours: getFreeHours,
     getAgentChanges: getAgentChanges,
+    postUndo: postUndo,
     postDecision: postDecision,
     exportPlanId: exportPlanId,
     patchItem: patchItem,
