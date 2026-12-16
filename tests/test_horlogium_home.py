@@ -390,7 +390,7 @@ class HomeLogicTest(unittest.TestCase):
         review = (UI / "review.js").read_text(encoding="utf-8")
         self.assertIn("focusItems.sort", review)
         self.assertIn("postUndo", review)
-        self.assertIn("background-blend-mode: multiply", skin)
+        self.assertIn("rgba(0, 0, 0, 0.28)", skin)
         self.assertNotIn("plan_items", (ROOT / "core" / "horlogium.py").read_text(encoding="utf-8"))
         self.assertEqual(format_strip(DAY["blocks"]), "Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–")
         intake = json.loads((UI / "fixtures" / "free-hours.json").read_text(encoding="utf-8"))
