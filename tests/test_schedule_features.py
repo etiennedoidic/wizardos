@@ -240,6 +240,49 @@ class ScheduleRouteTests(unittest.TestCase):
         self.assertEqual([step["title"] for step in wizard["steps"]], ["Sketch", "Ink"])
         self.assertEqual(wizard["task_id"], next(task["id"] for task in saved["tasks"] if task["title"] == "Palmwizard"))
 
+    def test_schedule_version_matches_the_intake_and_patches(self) -> None:
+        saved = self._save()
+        status, _type, day = _invoke(
+            self.router, "GET", "/api/schedule/day?date=2026-06-01&intake_id=house", self.config
+        )
+        self.assertEqual(status, 200, day)
+        status, _type, week = _invoke(
+            self.router, "GET", "/api/schedule/week?start=2026-06-01&intake_id=house", self.config
+        )
+        self.assertEqual(status, 200, week)
+        self.assertEqual(day["version"], saved["version"])
+        self.assertEqual(week["version"], saved["version"])
+        day_steps = [step for block in day["blocks"] for step in block["steps"]]
+        week_steps = [step for block in week["blocks"] for step in block["steps"]]
+        self.assertTrue(day_steps)
+        self.assertTrue(week_steps)
+        self.assertTrue(all(step["version"] == saved["version"] for step in day_steps))
+        self.assertTrue(all(step["version"] == saved["version"] for step in week_steps))
+        sketch = next(step for step in day_steps if step["title"] == "Sketch")
+        palm = next(block for block in day["blocks"] if block["title"] == "Palmwizard")
+        status, _type, patched = _invoke(
+            self.router,
+            "PATCH",
+            f"/api/tasks/{palm['task_id']}/steps/{sketch['id']}",
+            self.config,
+            {"done": True, "intake_id": "house", "base_version": sketch["version"]},
+        )
+        self.assertEqual(status, 200, patched)
+        self.assertTrue(patched["step"]["done"])
+        status, _type, stale = _invoke(
+            self.router,
+            "PATCH",
+            f"/api/tasks/{palm['task_id']}/steps/{sketch['id']}",
+            self.config,
+            {"title": "Outlined", "intake_id": "house", "base_version": day["version"]},
+        )
+        self.assertEqual(status, 409, stale)
+        loaded = _invoke(self.router, "GET", "/api/intake/house", self.config)[2]
+        self.assertEqual(
+            next(task["title"] for task in loaded["tasks"] if task["id"] == sketch["id"]),
+            "Sketch",
+        )
+
     def test_birthday_is_on_march_4_and_mystery_stays_unparsed(self) -> None:
         saved = self._save()
         mystery = next(item for item in saved["commitments"] if item["title"] == "Mystery")

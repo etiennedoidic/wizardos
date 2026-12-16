@@ -179,6 +179,7 @@ def build_day(intake: dict[str, Any], day: date, items: list[dict[str, Any]] | N
         "date": day.isoformat(),
         "resolution": intake.get("resolution") or "hour",
         "free": _is_free(intake, day),
+        "version": intake.get("version"),
         "blocks": _blocks_for(intake, day, rows),
     }
 
@@ -202,6 +203,7 @@ def build_week(intake: dict[str, Any], start: date, items: list[dict[str, Any]] 
         "dates": [day.isoformat() for day in days],
         "resolution": resolution,
         "free_days": [day.isoformat() for day in days if _is_free(intake, day)],
+        "version": intake.get("version"),
         "blocks": blocks,
     }
 
@@ -343,7 +345,7 @@ def _blocks_for(intake: dict[str, Any], day: date, items: list[dict[str, Any]]) 
         task = tasks.get(int(item["task_id"]))
         minutes = int(round(float(item.get("hours") or 0) * 60))
         start_time, end_time = (None, None) if coarse else _take_gap(cursor, minutes)
-        steps = _steps_for(task, children.get(int(item["task_id"]), []), tasks, day)
+        steps = _steps_for(task, children.get(int(item["task_id"]), []), tasks, day, intake.get("version"))
         blocks.append(_task_block(item, task, start_time, end_time, steps, resolution, day))
     seen_parents = {block.get("task_id") for block in blocks}
     for parent_id, kids in children.items():
@@ -353,7 +355,7 @@ def _blocks_for(intake: dict[str, Any], day: date, items: list[dict[str, Any]]) 
         minutes = sum(int(round(float(item.get("hours") or 0) * 60)) for item in kids)
         start_time, end_time = (None, None) if coarse else _take_gap(cursor, minutes)
         sample = kids[0]
-        steps = _steps_for(parent, kids, tasks, day)
+        steps = _steps_for(parent, kids, tasks, day, intake.get("version"))
         blocks.append(_task_block(sample, parent, start_time, end_time, steps, resolution, day, title_from=parent))
     for item in blocked:
         task = tasks.get(int(item["task_id"])) if item.get("task_id") is not None else None
@@ -493,6 +495,7 @@ def _steps_for(
     child_items: list[dict[str, Any]],
     tasks: dict[int, dict[str, Any]],
     day: date,
+    version: int | None,
 ) -> list[dict[str, Any]]:
     del day
     steps = []
@@ -505,7 +508,7 @@ def _steps_for(
         if child is None or child.get("accepted") is False:
             continue
         seen.add(int(task_id))
-        steps.append(_step_payload(child, item))
+        steps.append(_step_payload(child, item, version))
     if steps or task is None:
         return steps
     for child in task.get("steps") or []:
@@ -513,11 +516,11 @@ def _steps_for(
             continue
         if child.get("id") in seen:
             continue
-        steps.append(_step_payload(child, None))
+        steps.append(_step_payload(child, None, version))
     return steps
 
 
-def _step_payload(child: dict[str, Any], item: dict[str, Any] | None) -> dict[str, Any]:
+def _step_payload(child: dict[str, Any], item: dict[str, Any] | None, version: int | None) -> dict[str, Any]:
     minutes = child.get("minutes")
     if type(minutes) is not int:
         minutes = child.get("est_minutes") if type(child.get("est_minutes")) is int else 0
@@ -527,6 +530,7 @@ def _step_payload(child: dict[str, Any], item: dict[str, Any] | None) -> dict[st
         "minutes": minutes,
         "done": bool(item.get("done")) if item else bool(child.get("done")),
         "by": child.get("by") or "human",
+        "version": version,
     }
 
 

@@ -391,16 +391,19 @@ clock times on `start` and `end`. A commitment record keeps its own
 ## Schedule
 
 `GET /api/schedule/day?date=YYYY-MM-DD&intake_id=` returns
-`{date, resolution, free, blocks}`. `free` is true when that date is in
-the intake's `free_days`. `POST /api/schedule/day` with
+`{date, resolution, free, version, blocks}`. `free` is true when that
+date is in the intake's `free_days`. `version` is the intake version.
+`POST /api/schedule/day` with
 `{date, free: true|false, intake_id}` adds or removes that date and
 returns the same day object. A stale `base_version` is HTTP 409 and
 does not write. On a free day the schedule still shows commitments and
 the week template, and task rows move to the next day that is not free.
 `GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
-returns `{start, end, dates, resolution, free_days, blocks}`. A block is
+returns `{start, end, dates, resolution, free_days, version, blocks}`.
+`version` is the same intake version. A block is
 `{start, end, title, kind, task_id, steps}`. `steps` is
-`[{id, title, minutes, done, by}]`. At `week` or `month`, each block
+`[{id, title, minutes, done, by, version}]`. Each step's `version` is
+that same intake version. At `week` or `month`, each block
 sets `start` and `end` to null and sets `bucket` to the ISO week
 (`2026-W23`) or `YYYY-MM`. At `minute`, `hour`, or `day`, a block keeps
 clock times on `start` and `end`. Commitments and the template are
@@ -431,7 +434,10 @@ and nothing is written.
 `PATCH /api/tasks/{task_id}/steps/{step_id}` accepts `done`, `title`,
 `minutes`, `base_version`, `by`, `accepted`, `rejected`, and
 `intake_id`. Any subset of `done`, `title`, and `minutes` may be sent.
-Those three require `base_version`. A missing `base_version` is HTTP
+Those three require `base_version`. Send the `version` from
+`GET /api/schedule/day` or `GET /api/schedule/week` (the response, or
+any step). That value is the intake version this PATCH compares
+against. A missing `base_version` is HTTP
 400. A stale `base_version` is HTTP 409 and does not write. A title
 change sets `by` to `human` unless the body sends `by` (`human`,
 `llm_written`, or `llm_formatted`). `by` alone updates the step's
