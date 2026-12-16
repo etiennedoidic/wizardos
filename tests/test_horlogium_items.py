@@ -24,7 +24,9 @@ if str(ROOT) not in sys.path:
 
 from core.horlogium import document_decision  # noqa: E402
 from core.plan_view import (  # noqa: E402
+    export_plan_id,
     interpret_patch,
+    label_from_lookup,
     normalize_item,
     patch_payload,
     planning_runs,
@@ -51,6 +53,23 @@ class _Store:
 STORE = _Store()
 
 
+def _parse_task_ids(query):
+    if "task_id" not in query:
+        return None
+    raw = ",".join(query.get("task_id") or [])
+    if not raw.strip():
+        return "bad"
+    found = []
+    for piece in raw.split(","):
+        token = piece.strip()
+        if not token.isdigit() or int(token) < 1:
+            return "bad"
+        number = int(token)
+        if number not in found:
+            found.append(number)
+    return found or "bad"
+
+
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
@@ -72,24 +91,47 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found", "message": "no such route"})
             return
         query = parse_qs(parsed.query)
+        task_ids = _parse_task_ids(query)
+        if task_ids == "bad":
+            self._send(
+                400,
+                "task_id must be a comma-separated list of task ids\n",
+                "text/plain; charset=utf-8",
+            )
+            return
         start = (query.get("from") or [""])[0]
         end = (query.get("to") or [""])[0]
+        intake = (query.get("intake_id") or [""])[0]
+        if task_ids is not None and not start and not end:
+            with STORE.lock:
+                items = [
+                    dict(item)
+                    for item in STORE.items
+                    if item["task_id"] in task_ids and (not intake or item["intake_id"] == intake)
+                ]
+            items.sort(key=lambda item: (item["start"], item["rank"], item["id"]))
+            self._json(200, {"task_id": task_ids, "items": items})
+            return
         if not start or not end:
             self._json(400, {"error": "bad_request", "message": "from and to are required"})
             return
         if start > end:
             self._json(400, {"error": "bad_request", "message": "from is after to"})
             return
-        intake = (query.get("intake_id") or [""])[0]
         with STORE.lock:
             items = []
             for item in STORE.items:
                 if intake and item["intake_id"] != intake:
                     continue
+                if task_ids is not None and item["task_id"] not in task_ids:
+                    continue
                 if item["start"] <= end and item["end"] >= start:
                     items.append(dict(item))
         items.sort(key=lambda item: (item["start"], item["rank"], item["id"]))
-        self._json(200, {"from": start, "to": end, "items": items})
+        body = {"from": start, "to": end, "items": items}
+        if task_ids is not None:
+            body["task_id"] = task_ids
+        self._json(200, body)
 
     def do_PATCH(self):
         parsed = urlparse(self.path)
@@ -253,6 +295,34 @@ class FakePlanApiTest(unittest.TestCase):
         self.assertIn("before predecessor", read["message"])
         status, _, _, listed = self.request("GET", "/api/plan/items?from=2027-03-15&to=2027-03-15")
         self.assertEqual(listed["items"][0]["start"], "2027-03-15")
+
+    def test_task_id_lookup_requires_the_returned_task(self):
+        status, _, _, body = self.request("GET", "/api/plan/items?task_id=80")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["task_id"], [80])
+        self.assertTrue(body["items"])
+        self.assertTrue(all(item["task_id"] == 80 for item in body["items"]))
+        hit = label_from_lookup(80, status, body)
+        self.assertEqual(hit["title"], "Sketch the bench joint")
+        self.assertEqual(hit["end"], "2027-03-21")
+        self.assertEqual(starts_after({"depends_on": [80]}, [], { "80": hit }), "Starts after Sketch the bench joint")
+        decoy = label_from_lookup(50, 200, body)
+        self.assertEqual(decoy, {"id": "50", "title": "task 50", "end": ""})
+        self.assertEqual(label_from_lookup(12, 404, {"message": "no such route"})["title"], "task 12")
+        self.assertEqual(label_from_lookup(12, None, None)["title"], "task 12")
+        self.assertEqual(
+            label_from_lookup(12, 500, {"items": [{"task_id": 12, "title": "Hidden"}]})["title"],
+            "task 12",
+        )
+        status, content_type, raw, _ = self.request("GET", "/api/plan/items?task_id=nope")
+        self.assertEqual(status, 400)
+        self.assertTrue(content_type.startswith("text/plain"))
+        self.assertIn("comma-separated", raw)
+        self.assertEqual(label_from_lookup(80, status, raw)["title"], "task 80")
+        status, _, _, empty = self.request("GET", "/api/plan/items?task_id=50")
+        self.assertEqual(status, 200)
+        self.assertEqual(empty["items"], [])
+        self.assertEqual(label_from_lookup(50, status, empty)["title"], "task 50")
 
     def test_non_numeric_id_is_not_found(self):
         status, _, _, body = self.request(
@@ -421,6 +491,12 @@ class PlanViewTest(unittest.TestCase):
         )
         self.assertEqual(patch_payload({}, {"rank": 10})["base_version"], 1)
 
+    def test_export_plan_id_is_what_generate_returns(self):
+        self.assertEqual(export_plan_id("kit-2026"), "plan-kit-2026")
+        self.assertEqual(export_plan_id("plan-kit-2026"), "plan-kit-2026")
+        self.assertEqual(export_plan_id(""), "")
+        self.assertEqual(export_plan_id("  house "), "plan-house")
+
 
 class ItemsSourceTest(unittest.TestCase):
     def test_missing_api_is_a_fixture_fallback(self):
@@ -458,6 +534,15 @@ class ItemsSourceTest(unittest.TestCase):
             self.assertIn("function " + name, plan)
         self.assertIn("function startsAfter", plan)
         self.assertIn("function predecessorLabels", plan)
+        self.assertIn("function resolvePredecessors", plan)
+        self.assertIn("function rememberLookup", plan)
+        self.assertIn("function getItemsByTask", loader)
+        self.assertIn("function exportPlanId", loader)
+        self.assertIn("task_id", loader)
+        year = (UI / "year.js").read_text(encoding="utf-8")
+        self.assertIn("function dependsIds", year)
+        self.assertIn("exportPlanId", year)
+        self.assertNotIn("String(row.depends_on)", year)
         sort_key = plan.split("function itemSortKey", 1)[1].split("function compareItems", 1)[0]
         self.assertLess(sort_key.index("category_rank"), sort_key.index("goal_rank"))
         self.assertNotIn("scrolls?", plan)

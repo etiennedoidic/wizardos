@@ -7,7 +7,11 @@
    refs.length. Notes are not parsed. At 7e3a9e4 category_rank and
    goal_rank are integers and depends_on is a list of task ids.
    Ordering is the user's rank, then category rank, then goal rank.
-   predecessorLabels names those tasks when they are loaded. */
+   predecessorLabels names those tasks when they are loaded.
+   A predecessor outside the loaded range is GET /api/plan/items?task_id=
+   (cached). rememberLookup copies core.plan_view.label_from_lookup:
+   the items must really have that task_id, or the label is "task <id>".
+   exportPlanId is the id POST /api/plan/generate returns. */
 (function (global) {
   "use strict";
 
@@ -298,6 +302,8 @@
         if (hit.goal_rank != null) copy.goal_rank = hit.goal_rank;
         if (hit.category_rank != null) copy.category_rank = hit.category_rank;
         if (hit.done != null) copy.done = hit.done;
+        if (hit.depends_on != null && hit.depends_on !== "") copy.depends_on = hit.depends_on;
+        if (hit.refs != null) copy.refs = hit.refs;
       }
       return copy;
     });
@@ -354,7 +360,9 @@
           var item = normalizeItem(row, plan);
           if (item) live.push(item);
         });
-        return sessionFromItems(plan, from, to, live, false, null);
+        return resolvePredecessors(live).then(function () {
+          return sessionFromItems(plan, from, to, live, false, null);
+        });
       }
       return global.HorlogiumLoad.loadFixture().then(function (fix) {
         return global.HorlogiumLoad.loadItemFixture().then(function (extra) {
@@ -363,7 +371,9 @@
             var item = normalizeItem(row, plan);
             if (item) mapped.push(item);
           });
-          return sessionFromItems(plan, from, to, mapped, true, mapped);
+          return resolvePredecessors(mapped).then(function () {
+            return sessionFromItems(plan, from, to, mapped, true, mapped);
+          });
         });
       });
     });
@@ -608,6 +618,80 @@
     return "";
   }
 
+  /* Cached GET /api/plan/items?task_id= results. A settled entry is
+     {title, end}. label_from_lookup in core.plan_view is the same rule. */
+  var taskLookup = {};
+  var taskLookupPending = {};
+
+  function cachedPredecessor(id) {
+    return taskLookup[String(id)] || null;
+  }
+
+  function rememberLookup(id, status, payload) {
+    var ident = String(id);
+    var fallback = { id: ident, title: "task " + ident, end: "" };
+    var hit = fallback;
+    if (typeof status === "number" && status >= 200 && status < 300) {
+      var items = payload && Array.isArray(payload.items) ? payload.items : (Array.isArray(payload) ? payload : null);
+      if (items) {
+        var matched = [];
+        for (var i = 0; i < items.length; i += 1) {
+          var item = items[i];
+          if (item && item.task_id != null && String(item.task_id) === ident) matched.push(item);
+        }
+        if (matched.length) {
+          var title = String(matched[0].title || "").trim() || fallback.title;
+          var end = "";
+          for (var j = 0; j < matched.length; j += 1) {
+            if (matched[j].end && (!end || String(matched[j].end) > end)) end = String(matched[j].end);
+          }
+          hit = { id: ident, title: title, end: end };
+        }
+      }
+    }
+    taskLookup[ident] = hit;
+    return hit;
+  }
+
+  function resolvePredecessors(items) {
+    var missing = [];
+    var seen = {};
+    (items || []).forEach(function (item) {
+      predecessorLabels(item, items).forEach(function (row) {
+        if (row.title !== row.id || taskLookup[row.id] || seen[row.id]) return;
+        seen[row.id] = true;
+        missing.push(row.id);
+      });
+    });
+    if (!missing.length || !global.HorlogiumLoad || !global.HorlogiumLoad.getItemsByTask) {
+      return Promise.resolve();
+    }
+    var waiting = [];
+    var fresh = [];
+    missing.forEach(function (id) {
+      if (taskLookupPending[id]) waiting.push(taskLookupPending[id]);
+      else fresh.push(id);
+    });
+    var job = fresh.length
+      ? global.HorlogiumLoad.getItemsByTask(fresh.join(",")).then(function (result) {
+        var status = result && result.state === "ok" ? 200 : 404;
+        var payload = { items: result && result.items ? result.items : [] };
+        fresh.forEach(function (id) {
+          rememberLookup(id, status, payload);
+          delete taskLookupPending[id];
+        });
+      }, function () {
+        fresh.forEach(function (id) {
+          rememberLookup(id, null, null);
+          delete taskLookupPending[id];
+        });
+      })
+      : Promise.resolve();
+    fresh.forEach(function (id) { taskLookupPending[id] = job; });
+    waiting.push(job);
+    return Promise.all(waiting).then(function () { return undefined; });
+  }
+
   function predecessorLabels(item, items) {
     var text = item ? dependsText(item.depends_on) : "";
     if (!text) return [];
@@ -632,6 +716,9 @@
         for (var j = 0; j < matches.length; j += 1) {
           if (matches[j].end && (!end || matches[j].end > end)) end = matches[j].end;
         }
+      } else if (taskLookup[dep]) {
+        title = taskLookup[dep].title || ("task " + dep);
+        end = taskLookup[dep].end || "";
       }
       found.push({ id: dep, title: title, end: end });
     });
@@ -909,6 +996,9 @@
     scrollCount: scrollCount,
     predecessorLabels: predecessorLabels,
     startsAfter: startsAfter,
+    resolvePredecessors: resolvePredecessors,
+    cachedPredecessor: cachedPredecessor,
+    rememberLookup: rememberLookup,
     shiftRun: shiftRun,
     patchPayload: patchPayload,
     interpretPatch: interpretPatch

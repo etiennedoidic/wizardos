@@ -183,7 +183,8 @@
       hours: row.hours,
       est_source: row.est_source || "",
       goal: row.goal || "",
-      depends_on: row.depends_on == null ? "" : String(row.depends_on),
+      depends_on: dependsIds(row.depends_on),
+      refs: row.refs || [],
       cost: row.cost != null ? row.cost : "",
       source_note: row.source_note || "",
       notes: row.notes || "",
@@ -239,6 +240,10 @@
         if (!hit) return row;
         if (hit.notes) row.notes = hit.notes;
         if (hit.hours != null && row.hours == null) row.hours = hit.hours;
+        if (hit.category_rank != null) row.category_rank = hit.category_rank;
+        if (hit.goal_rank != null) row.goal_rank = hit.goal_rank;
+        if (hit.refs != null) row.refs = hit.refs;
+        if (hit.depends_on != null && hit.depends_on !== "") row.depends_on = hit.depends_on;
         return row;
       });
     } else {
@@ -431,7 +436,8 @@
         hours: row.hours,
         est_source: row.est_source == null ? "" : String(row.est_source),
         goal: row.goal == null ? "" : String(row.goal),
-        depends_on: row.depends_on == null ? "" : String(row.depends_on),
+        depends_on: dependsIds(row.depends_on),
+        refs: row.refs || [],
         cost: row.cost,
         source_note: row.source_note == null ? "" : String(row.source_note),
         notes: row.notes == null ? "" : String(row.notes),
@@ -957,14 +963,43 @@
     }
   }
 
-  function dependLabel(raw) {
-    if (raw == null || String(raw).trim() === "") return "";
-    return String(raw).split(",").map(function (part) {
-      var id = part.trim();
-      if (!id) return "";
+  /* A list of task ids, or the older comma-separated string. */
+  function dependsIds(raw) {
+    if (raw == null || raw === "") return [];
+    if (typeof raw !== "string" && typeof raw.length === "number") {
+      var ids = [];
+      for (var i = 0; i < raw.length; i += 1) {
+        if (raw[i] == null || typeof raw[i] === "boolean" || raw[i] === "") continue;
+        var text = String(raw[i]).trim();
+        if (text) ids.push(text);
+      }
+      return ids;
+    }
+    return String(raw).split(",").map(function (part) { return part.trim(); }).filter(Boolean);
+  }
+
+  function dependLabel(raw, itemKey) {
+    var ids = dependsIds(raw);
+    if (!ids.length) return "";
+    var pending = [];
+    var text = ids.map(function (id) {
       var item = itemsById.get(id);
-      return item ? item.title : id;
+      if (item && item.title) return item.title;
+      var cached = window.HorlogiumPlan && HorlogiumPlan.cachedPredecessor(id);
+      if (cached) return cached.title;
+      pending.push(id);
+      return "task " + id;
     }).filter(Boolean).join(", ");
+    if (pending.length && window.HorlogiumPlan && HorlogiumPlan.resolvePredecessors) {
+      HorlogiumPlan.resolvePredecessors(pending.map(function (id) {
+        return { depends_on: id };
+      })).then(function () {
+        if (!itemKey || pinned !== itemKey) return;
+        var current = itemsById.get(itemKey);
+        if (current) fillDetail(current);
+      });
+    }
+    return text;
   }
 
   function hoursLabel(value) {
@@ -1039,7 +1074,7 @@
     }
     addField(detailEl, "Estimate", item.est_source);
     addField(detailEl, "Goal", item.goal);
-    addField(detailEl, "Starts after", dependLabel(item.depends_on));
+    addField(detailEl, "Starts after", dependLabel(item.depends_on, item.key));
     addField(detailEl, "Cost", costLabel(item.cost));
     addField(detailEl, "Source note", item.source_note);
     addField(detailEl, "Notes", item.notes);
@@ -1148,7 +1183,10 @@
   }
 
   function planEndpoints(id) {
-    var enc = encodeURIComponent(id);
+    var exportId = window.HorlogiumLoad && HorlogiumLoad.exportPlanId
+      ? HorlogiumLoad.exportPlanId(id)
+      : id;
+    var enc = encodeURIComponent(exportId);
     return {
       jsonUrl: apiUrl("/api/plan/" + enc + ".json"),
       tsvUrl: apiUrl("/api/plan/" + enc + ".tsv")

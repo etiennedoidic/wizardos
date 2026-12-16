@@ -22,6 +22,13 @@ and ``goal_rank`` (integers; ``1`` is first, ``0`` when unstamped) and
 then category rank, then goal rank. ``depends_on`` is a ``Starts after``
 hint, labelled with the predecessor's title when that task is loaded.
 Missing fields keep the older fallback.
+
+``POST /api/plan/generate`` returns ``id`` ``plan-<intake_id>``. The
+year sheet asks ``GET /api/plan/<that id>.json`` for the export.
+``GET /api/plan/items?task_id=<id>`` names a predecessor that is not in
+the loaded range. :func:`label_from_lookup` keeps the title only when
+a returned item really has that ``task_id``. A 404, an error, or no
+match is ``task <id>``.
 """
 
 from __future__ import annotations
@@ -200,15 +207,66 @@ def depends_text(value: Any) -> str:
     return ""
 
 
+def export_plan_id(intake_id: str) -> str:
+    """The id ``POST /api/plan/generate`` returns for an intake.
+
+    ``kit-2026`` becomes ``plan-kit-2026``. A value that already starts
+    with ``plan-`` is kept. The year sheet loads
+    ``GET /api/plan/<id>.json`` with this id.
+    """
+
+    text = str(intake_id or "").strip()
+    if not text:
+        return ""
+    if text.startswith("plan-"):
+        return text
+    return "plan-" + text
+
+
+def label_from_lookup(task_id: Any, status: int | None, payload: Any) -> dict[str, str]:
+    """Title from ``GET /api/plan/items?task_id=``, or ``task <id>``.
+
+    A hit is HTTP 2xx and at least one item whose ``task_id`` is this
+    id. Items for a different task do not count. A 404, a missing
+    response (``status is None``), any other error, or no match is
+    ``task <id>``. ``apps/horlogium/ui/plan.js`` ``rememberLookup``
+    copies this rule.
+    """
+
+    ident = str(task_id).strip()
+    fallback = {"id": ident, "title": f"task {ident}", "end": ""}
+    if isinstance(status, bool) or not isinstance(status, int) or status < 200 or status >= 300:
+        return fallback
+    if isinstance(payload, dict):
+        raw = payload.get("items")
+        items = raw if isinstance(raw, list) else []
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        return fallback
+    matched = [
+        item
+        for item in items
+        if isinstance(item, Mapping) and item.get("task_id") is not None and str(item.get("task_id")) == ident
+    ]
+    if not matched:
+        return fallback
+    title = str(matched[0].get("title") or "").strip() or fallback["title"]
+    ends = [str(item.get("end") or "") for item in matched if item.get("end")]
+    return {"id": ident, "title": title, "end": max(ends) if ends else ""}
+
+
 def predecessor_labels(
     item: Mapping[str, Any] | None,
     items: list[Mapping[str, Any]] | None = None,
+    lookups: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """One entry per ``depends_on`` task id.
 
     ``depends_on`` holds task ids. A loaded item with that ``task_id``
     supplies the title and the latest ``end`` (the day the hint links
-    to). A legacy row with no ``task_id`` matches on ``id``. Anything
+    to). A legacy row with no ``task_id`` matches on ``id``. A
+    ``lookups`` entry is the cached ``task_id`` response. Anything
     still unknown keeps the id as its label.
     """
 
@@ -238,6 +296,10 @@ def predecessor_labels(
             title = str(matches[0].get("title") or dep).strip() or dep
             ends = [str(other.get("end") or "") for other in matches if other.get("end")]
             end = max(ends) if ends else ""
+        elif lookups and dep in lookups and isinstance(lookups[dep], Mapping):
+            hit = lookups[dep]
+            title = str(hit.get("title") or f"task {dep}").strip() or f"task {dep}"
+            end = str(hit.get("end") or "")
         found.append({"id": dep, "title": title, "end": end})
     return found
 
@@ -245,13 +307,15 @@ def predecessor_labels(
 def starts_after(
     item: Mapping[str, Any] | None,
     items: list[Mapping[str, Any]] | None = None,
+    lookups: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> str:
     """``Starts after Cut the apron`` when the predecessor is loaded.
 
-    Without a catalog the label is the task id, ``Starts after 12, 13``.
+    Without a catalog or a lookup the label is the task id,
+    ``Starts after 12, 13``. A failed lookup stores ``task <id>``.
     """
 
-    rows = predecessor_labels(item, items)
+    rows = predecessor_labels(item, items, lookups)
     if not rows:
         return ""
     return "Starts after " + ", ".join(row["title"] for row in rows)

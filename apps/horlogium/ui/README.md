@@ -38,9 +38,10 @@ and open `year.html` on that port. The page’s own files are relative
 
 ## Where the plan comes from
 
-1. `?plan=<category.plan>` loads `GET /api/plan/<id>.json` and
-   `GET /api/plan/<id>.tsv`. The id is the plan’s `category.plan`
-   string, for example `?plan=kit-2026`.
+1. `?plan=<intake id>` loads the export `POST /api/plan/generate`
+   names. That response’s `id` is `plan-<intake id>`, so `?plan=kit-2026`
+   fetches `GET /api/plan/plan-kit-2026.json` and the sibling `.tsv`.
+   An id that already starts with `plan-` is used as given.
 2. `?plan=` may instead be a URL ending in `.json` or `.tsv`. The page
    also fetches the sibling extension.
 3. Otherwise `window.HORLOGIUM_PLAN` (export JSON, or a TSV string) and
@@ -64,7 +65,11 @@ and open `year.html` on that port. The page’s own files are relative
       "start": "2026-01-05",
       "end": "2026-01-05",
       "hours": 1.0,
-      "notes": ""
+      "notes": "",
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     }
   ],
   "overload_weeks": [
@@ -76,8 +81,12 @@ and open `year.html` on that port. The page’s own files are relative
 }
 ```
 
-`rows` are scheduled occurrences. A recurring task has one row per
-occurrence, and that row has `start` = `end`. `unscheduled` holds tasks
+Each row is one plan item: integer `category_rank` and `goal_rank`
+(`1` is first), `depends_on` as a list of task ids, and `refs` (note
+ids, or `[]`). The TSV `depends_on` cell stays the same ids,
+comma-separated, because a TSV cell is text. `rows` are scheduled
+occurrences. A recurring task has one row per occurrence, and that
+row has `start` = `end`. `unscheduled` holds tasks
 the planner did not place, including `habit-reserved`. Those are listed
 beside the sheet, not drawn on the grid. `overload_weeks` is listed
 there too.
@@ -185,7 +194,10 @@ and `depends_on` (task ids, or `[]`). Ordering and the over-full flag
 use the user's rank, then category rank, then goal rank. `depends_on`
 is `Starts after` the predecessor's title when that task is in the
 loaded range, and the title links to the predecessor's last day.
-Otherwise the hint shows the task id. When a field is absent, category
+A predecessor outside that range is `GET /api/plan/items?task_id=<id>`
+(cached). The label uses the title only when a returned item really
+has that `task_id`. A 404, an error, or no match is `task <id>`,
+as in `Starts after task 12`. When a field is absent, category
 rank still comes from the category name, goal rank follows that, and
 there is no hint.
 
@@ -213,8 +225,9 @@ or the legacy `?mode=eink` is black and white and is stored as
 `wos.profile`. Done is the word `Done` and a check mark, not a colour.
 The row buttons are large enough to tap and work from the keyboard.
 Today and Year link to each other. The year sheet still asks
-`GET /api/plan/<id>.json` first. When that plan is not published
-there, it loads the copy Horlogium keeps for Today:
+`GET /api/plan/plan-<id>.json` first (the id generate returns). When
+that plan is not published there, it loads the copy Horlogium keeps
+for Today, under the intake id:
 `GET /api/horlogium/plan/<id>.json` and the sibling `.tsv`.
 
 `load.js` is the only fetch. It checks the status and the content

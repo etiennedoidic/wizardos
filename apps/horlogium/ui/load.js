@@ -120,6 +120,44 @@
     });
   }
 
+  /* POST /api/plan/generate returns id "plan-<intake_id>".
+     The year sheet loads GET /api/plan/<that id>.json. An id that
+     already starts with "plan-" is kept. */
+  function exportPlanId(id) {
+    var text = String(id || "").trim();
+    if (!text) return "";
+    if (text.indexOf("plan-") === 0) return text;
+    return "plan-" + text;
+  }
+
+  /* GET /api/plan/items?task_id=1,2 returns {task_id, items} and does
+     not require from and to. A 404, an error, or a non-JSON body is
+     "fallback". Items whose task_id is not one of the requested ids
+     are dropped. No remaining match is "miss". */
+  function getItemsByTask(taskId) {
+    var url = api("/api/plan/items" + query({ task_id: taskId }));
+    return read(url, "json").then(function (result) {
+      if (!result || result.state !== "ok") return { state: "fallback", items: [] };
+      var body;
+      try {
+        body = JSON.parse(result.text);
+      } catch (err) {
+        return { state: "fallback", items: [] };
+      }
+      if (!body || !Array.isArray(body.items)) return { state: "fallback", items: [] };
+      var wanted = {};
+      String(taskId).split(",").forEach(function (part) {
+        var id = part.trim();
+        if (id) wanted[id] = true;
+      });
+      var matched = body.items.filter(function (item) {
+        return item && item.task_id != null && wanted[String(item.task_id)];
+      });
+      if (!matched.length) return { state: "miss", items: [] };
+      return { state: "ok", items: matched };
+    });
+  }
+
   function loadItemFixture() {
     return read(FIXTURE_ITEMS, "json").then(function (result) {
       if (!result || result.state !== "ok") return [];
@@ -249,6 +287,8 @@
     loadFixture: loadFixture,
     loadItemFixture: loadItemFixture,
     getItems: getItems,
+    getItemsByTask: getItemsByTask,
+    exportPlanId: exportPlanId,
     patchItem: patchItem,
     resolveProfile: resolveProfile,
     applyProfile: applyProfile,
