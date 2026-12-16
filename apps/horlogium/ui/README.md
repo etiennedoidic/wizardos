@@ -260,17 +260,21 @@ empty path as `today.html`. A shell that wants Today as home should open
 `/apps/horlogium/ui/` or `/apps/horlogium/ui/index.html`.
 
 The day is time blocks from `GET /api/schedule/day?date=YYYY-MM-DD`:
-`{date, resolution, blocks:[{start, end, title, kind, task_id, steps:[{id, title, minutes, done, by}]}]}`.
+`{date, resolution, free, blocks:[{start, end, title, kind, task_id, steps:[{id, title, minutes, done, version, by}]}]}`.
+`free` true is a free day even when `blocks` is empty.
 `start` and `end` are `HH:MM`. A null `end` is an open block.
 Phone and mobile show a vertical timeline. Desktop shows the one-line
 strip (`Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–`) and the
 list under it. That strip is the only summary line. A block with a
 `task_id` opens that block's steps. A step check is
-`PATCH /api/tasks/{task_id}/steps/{step_id}` with `{done}`.
+`PATCH /api/tasks/{task_id}/steps/{step_id}` with `{done, base_version}`.
+`base_version` is taken from the step, then the task, then the schedule,
+then the intake `version`. A missing one is HTTP 400. HTTP 409 refetches
+the day and says "Changed elsewhere."
 `PATCH /api/plan/items` changes the plan item, not the step.
 
 The week uses `GET /api/schedule/week?start=YYYY-MM-DD` (the Monday):
-`{start, end, dates, resolution, blocks}`. `blocks` is one flat list
+`{start, end, dates, resolution, free_days, blocks}`. `blocks` is one flat list
 and each block has `date`. The page groups by date. At `resolution`
 `week` or `month`, `start` and `end` are null and `bucket` is set, and
 the page renders those blocks by bucket. Pass `intake_id` when the plan
@@ -288,7 +292,7 @@ Tools, the calendar, and the to-do list are three regions (`#day-tools`,
 outstanding tasks into view (undone items that do not cover the day,
 each with Move to today), Plan this day (opens the review), Start a
 planning Seance, and Free day. Free day is `POST /api/schedule/day`
-with `{date, free: true}`. That route is pending. A 404 keeps the
+with `{date, free: true, intake_id}`. A 404 keeps the
 choice on the page, shows Sample data, and then the day reads "This
 day is free." with the tools gone. The week does the same per day.
 
@@ -315,9 +319,10 @@ tasks are expanded here, not back in intake. Writes are
 
 `by`, `source`, or `provenance` of `llm_written` is a small
 `✦ drafted` marker. `llm_formatted` is `✦ formatted`. Human text has
-no marker. Agent edits are `GET /api/llm_actions`: a JSON list of
-`{id, at, target, field, before, after, by}`, or `{actions:[]}` if
-wrapped. Human rows are skipped. Undo is
+no marker. Agent edits are `GET /api/llm_actions`, which returns
+`{actions, limit}` newest first. Each action is
+`{id, at, target, field, before, after, by}`. A bare list still parses.
+Human rows are skipped. Undo is
 `POST /api/llm_actions/{id}/undo`. HTTP 409 means the target changed:
 the row stays and the page says "Changed elsewhere." The fixture is
 `fixtures/agent-changes.json`.

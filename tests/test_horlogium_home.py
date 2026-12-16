@@ -33,7 +33,10 @@ from core.home_view import (  # noqa: E402
     related_tasks,
     agent_changes,
     intake_free_hours,
+    free_day_body,
+    parse_actions,
     seance_availability,
+    step_base_version,
     step_patch,
     step_patch_path,
     undo_status,
@@ -122,9 +125,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, "not json", "text/plain; charset=utf-8")
             return
         if "/steps/" in parsed.path:
+            if "base_version" not in body:
+                self._json(400, {"error": "bad_request", "message": "base_version is required"})
+                return
+            if body.get("base_version") == 99:
+                self._json(409, {"error": "conflict", "message": "base_version 99 != current 1", "version": 1})
+                return
             with LOG.lock:
                 LOG.checks.append({"path": parsed.path, "body": body})
-            self._json(200, {"ok": True})
+            self._json(200, {"ok": True, "step": {"done": body.get("done"), "version": body["base_version"]}, "intake": {"version": body["base_version"] + 1}})
             return
         self._json(404, {"error": "not_found", "message": "no such route"})
 
@@ -139,6 +148,16 @@ def _listen():
 def _get(port, path):
     conn = HTTPConnection("127.0.0.1", port, timeout=5)
     conn.request("GET", path)
+    response = conn.getresponse()
+    raw = response.read()
+    conn.close()
+    return response.status, json.loads(raw.decode("utf-8"))
+
+
+def _patch(port, path, body):
+    data = json.dumps(body).encode("utf-8")
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("PATCH", path, body=data, headers={"Content-Type": "application/json"})
     response = conn.getresponse()
     raw = response.read()
     conn.close()
@@ -192,9 +211,14 @@ class ScheduleServerTest(unittest.TestCase):
 
     def test_step_toggle_patches_the_step(self):
         path = step_patch_path(12, 121)
-        body = step_patch(True)
+        body = step_patch(True, 1)
         self.assertEqual(path, "/api/tasks/12/steps/121")
-        self.assertEqual(body, {"done": True})
+        self.assertEqual(body, {"done": True, "base_version": 1})
+        self.assertEqual(step_base_version({"id": 121}, {"task_id": 12, "version": 4}, {"version": 9}), 4)
+        self.assertEqual(step_base_version({"version": 2}, {"version": 4}, {"version": 9}), 2)
+        self.assertEqual(step_base_version(None, None, {"version": 9}), 9)
+        with self.assertRaises(ValueError):
+            step_patch(True, None)
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
         data = json.dumps(body).encode("utf-8")
         conn.request("PATCH", path, body=data, headers={"Content-Type": "application/json"})
@@ -212,6 +236,13 @@ class ScheduleServerTest(unittest.TestCase):
         self.assertEqual(payload["error"], "conflict")
         self.assertEqual(undo_status(status), "stale")
         self.assertEqual(undo_status(200), "done")
+        status, missing = _patch(self.port, "/api/tasks/12/steps/121", {"done": True})
+        self.assertEqual(status, 400)
+        self.assertIn("base_version", missing["message"])
+        status, stale = _patch(self.port, "/api/tasks/12/steps/121", {"done": True, "base_version": 99})
+        self.assertEqual(status, 409)
+        self.assertEqual(undo_status(status), "stale")
+        self.assertEqual(stale["version"], 1)
 
     def test_seance_off_is_a_plain_status(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -227,6 +258,34 @@ class ScheduleServerTest(unittest.TestCase):
 
 
 class HomeLogicTest(unittest.TestCase):
+    def test_free_flag_and_action_envelope(self):
+        free = normalize_day(
+            {"date": "2026-12-16", "resolution": "hour", "free": True, "blocks": []},
+            "2026-12-16",
+        )
+        self.assertTrue(free["free"])
+        self.assertTrue(free["empty"])
+        held = normalize_week(
+            {
+                "start": "2026-12-07",
+                "end": "2026-12-13",
+                "dates": WEEK["dates"],
+                "resolution": "hour",
+                "free_days": ["2026-12-08"],
+                "blocks": [],
+            },
+            "2026-12-07",
+        )
+        self.assertTrue(held["days"][1]["free"])
+        self.assertTrue(held["days"][1]["empty"])
+        self.assertFalse(held["days"][0]["free"])
+        self.assertEqual(free_day_body("2026-12-16", "kit-2026"), {"date": "2026-12-16", "free": True, "intake_id": "kit-2026"})
+        payload = json.loads((UI / "fixtures" / "agent-changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["limit"], 50)
+        self.assertEqual([row["id"] for row in parse_actions(payload)], [901])
+        self.assertEqual(parse_actions(payload["actions"]), payload["actions"])
+        self.assertEqual(parse_actions({"actions": [], "limit": 50}), [])
+
     def test_week_groups_flat_blocks_and_buckets(self):
         shown = normalize_week(WEEK, "2026-12-07")
         self.assertEqual([day["date"] for day in shown["days"]], WEEK["dates"])
@@ -306,7 +365,7 @@ class HomeLogicTest(unittest.TestCase):
         self.assertEqual(waiting_on(held), "Waiting on the clamp")
 
     def test_agent_undo_and_provenance(self):
-        rows = json.loads((UI / "fixtures" / "agent-changes.json").read_text(encoding="utf-8"))
+        rows = parse_actions(json.loads((UI / "fixtures" / "agent-changes.json").read_text(encoding="utf-8")))
         shown = agent_changes(rows)
         self.assertEqual(len(shown), 1)
         self.assertEqual(shown[0]["id"], 901)
@@ -352,6 +411,7 @@ class HomeLogicTest(unittest.TestCase):
             "outstanding",
             "groupWeek",
             "actionLabel",
+            "stepBaseVersion",
         ):
             self.assertIn("function " + name, home)
         self.assertIn('"/api/schedule/day"', loader)
@@ -361,6 +421,8 @@ class HomeLogicTest(unittest.TestCase):
         self.assertNotIn('"/api/plan/free-hours"', loader)
         self.assertIn('"/api/llm_actions"', loader)
         self.assertIn('"/undo"', loader)
+        self.assertIn("base_version", loader)
+        self.assertIn("intake_id", loader)
         self.assertIn('"/api/tasks/"', loader)
         self.assertIn('"/steps/"', loader)
         self.assertNotIn('"/api/plan/agent-changes"', loader)
@@ -390,6 +452,7 @@ class HomeLogicTest(unittest.TestCase):
         review = (UI / "review.js").read_text(encoding="utf-8")
         self.assertIn("focusItems.sort", review)
         self.assertIn("postUndo", review)
+        self.assertIn("Changed elsewhere.", home)
         self.assertIn("rgba(0, 0, 0, 0.28)", skin)
         self.assertNotIn("plan_items", (ROOT / "core" / "horlogium.py").read_text(encoding="utf-8"))
         self.assertEqual(format_strip(DAY["blocks"]), "Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–")

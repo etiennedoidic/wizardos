@@ -1,6 +1,8 @@
 {
   "date": "2026-12-11",
   "resolution": "hour",
+  "free": false,
+  "version": 1,
   "blocks": [
     {
       "start": "07:00",
@@ -9,8 +11,8 @@
       "kind": "chore",
       "task_id": 12,
       "steps": [
-        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"},
-        {"id": 122, "title": "Clear the bench", "minutes": 15, "done": false, "by": "human"}
+        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "version": 1, "by": "human"},
+        {"id": 122, "title": "Clear the bench", "minutes": 15, "done": false, "version": 1, "by": "human"}
       ],
       "by": "human"
     },
@@ -21,8 +23,8 @@
       "kind": "work",
       "task_id": 1,
       "steps": [
-        {"id": 11, "title": "Flatten the bench top", "minutes": 180, "done": false, "by": "human"},
-        {"id": 12, "title": "Note the thickness", "minutes": 15, "done": false, "by": "llm_formatted"}
+        {"id": 11, "title": "Flatten the bench top", "minutes": 180, "done": false, "version": 1, "by": "human"},
+        {"id": 12, "title": "Note the thickness", "minutes": 15, "done": false, "version": 1, "by": "llm_formatted"}
       ],
       "by": "human"
     },
@@ -33,7 +35,7 @@
       "kind": "work",
       "task_id": 8,
       "steps": [
-        {"id": 81, "title": "Sketch the year sheet", "minutes": 90, "done": false, "by": "llm_written"}
+        {"id": 81, "title": "Sketch the year sheet", "minutes": 90, "done": false, "version": 1, "by": "llm_written"}
       ],
       "by": "human"
     },
@@ -44,7 +46,7 @@
       "kind": "workout",
       "task_id": 11,
       "steps": [
-        {"id": 111, "title": "Three easy sets", "minutes": 30, "done": false, "by": "human"}
+        {"id": 111, "title": "Three easy sets", "minutes": 30, "done": false, "version": 1, "by": "human"}
       ],
       "by": "human"
     }

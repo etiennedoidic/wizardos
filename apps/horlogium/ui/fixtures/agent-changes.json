@@ -1,11 +1,15 @@
-[
-  {
-    "id": 901,
-    "at": "2026-12-11T15:00:00Z",
-    "target": "kit-2026/tasks/80",
-    "field": "notes",
-    "before": "Sketch the bench joint on 15 March",
-    "after": "Sketch the bench joint on 22 March",
-    "by": "llm_written"
-  }
-]
+{
+  "actions": [
+    {
+      "id": 901,
+      "at": "2026-12-11T15:00:00Z",
+      "target": "kit-2026/tasks/80",
+      "field": "notes",
+      "before": "Sketch the bench joint on 15 March",
+      "after": "Sketch the bench joint on 22 March",
+      "by": "llm_written",
+      "intake_id": "kit-2026"
+    }
+  ],
+  "limit": 50
+}

@@ -11,6 +11,8 @@
     "2026-12-13"
   ],
   "resolution": "hour",
+  "free_days": [],
+  "version": 1,
   "blocks": [
     {
       "date": "2026-12-07",
@@ -30,7 +32,7 @@
       "kind": "chore",
       "task_id": 45,
       "steps": [
-        {"id": 451, "title": "Wipe the planes", "minutes": 40, "done": false, "by": "human"}
+        {"id": 451, "title": "Wipe the planes", "minutes": 40, "done": false, "version": 1, "by": "human"}
       ],
       "by": "human"
     },
@@ -42,7 +44,7 @@
       "kind": "chore",
       "task_id": 12,
       "steps": [
-        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"}
+        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "version": 1, "by": "human"}
       ],
       "by": "human"
     },
@@ -84,7 +86,7 @@
       "kind": "work",
       "task_id": 2,
       "steps": [
-        {"id": 21, "title": "One chapter", "minutes": 40, "done": true, "by": "human"}
+        {"id": 21, "title": "One chapter", "minutes": 40, "done": true, "version": 1, "by": "human"}
       ],
       "by": "human"
     }

@@ -224,23 +224,37 @@
     });
   }
 
-  /* PATCH /api/tasks/{task_id}/steps/{step_id} with {done}. */
-  function postCheck(taskId, stepId, done) {
-    var url = api("/api/tasks/" + encodeURIComponent(taskId) + "/steps/" + encodeURIComponent(stepId));
-    return read(url, "json", {
-      method: "PATCH",
+  function readStatus(url, method, payload) {
+    return fetch(url, {
+      method: method,
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ done: !!done })
+      body: JSON.stringify(payload || {})
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var body = null;
+        try { body = JSON.parse(text); } catch (err) { body = null; }
+        return { status: res.status, text: text, body: body };
+      });
+    }, function () {
+      return { status: 0, text: "", body: null };
     });
   }
 
-  /* POST /api/schedule/day {date, free:true} is pending on Peon #3.
+  /* PATCH /api/tasks/{id}/steps/{step_id} with {done, base_version}.
+     A missing base_version is HTTP 400. */
+  function postCheck(taskId, stepId, done, baseVersion) {
+    var url = api("/api/tasks/" + encodeURIComponent(taskId) + "/steps/" + encodeURIComponent(stepId));
+    return readStatus(url, "PATCH", { done: !!done, base_version: baseVersion });
+  }
+
+  /* POST /api/schedule/day {date, free, intake_id}.
      A 404 keeps the choice for this page and the Sample data label. */
-  function postFreeDay(day) {
-    return read(api("/api/schedule/day"), "json", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date: day, free: true })
+  function postFreeDay(day, intakeId) {
+    return readStatus(api("/api/schedule/day"), "POST", {
+      date: day,
+      free: true,
+      intake_id: intakeId || ""
     });
   }
 
@@ -273,11 +287,17 @@
     var url = api("/api/intake/" + encodeURIComponent(plan || ""));
     return readJsonOk(url).then(function (result) {
       if (result && result.state === "ok" && result.body && typeof result.body.free_hours_per_week === "number") {
-        return { state: "ok", hours: result.body.free_hours_per_week, sample: false };
+        return {
+          state: "ok",
+          hours: result.body.free_hours_per_week,
+          version: typeof result.body.version === "number" ? result.body.version : null,
+          sample: false
+        };
       }
       return readJsonOk(FIXTURE_FREE).then(function (fix) {
         var hours = fix && fix.body && typeof fix.body.free_hours_per_week === "number" ? fix.body.free_hours_per_week : 28;
-        return { state: "fallback", hours: hours, sample: true };
+        var version = fix && fix.body && typeof fix.body.version === "number" ? fix.body.version : null;
+        return { state: "fallback", hours: hours, version: version, sample: true };
       });
     });
   }
@@ -288,8 +308,8 @@
     return null;
   }
 
-  /* GET /api/llm_actions. 619f62e stores a JSON list and does not
-     register GET; a list or {actions:[]} both parse. */
+  /* GET /api/llm_actions returns {actions, limit}, newest first.
+     A bare list still parses. */
   function getAgentChanges() {
     return readJsonOk(api("/api/llm_actions")).then(function (result) {
       var actions = result && result.state === "ok" ? actionList(result.body) : null;

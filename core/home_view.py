@@ -5,27 +5,33 @@ them. ``apps/horlogium/ui/home.js`` copies these functions. Keep the
 two in step.
 
 * ``GET /api/schedule/day?date=YYYY-MM-DD`` returns
-  ``{date, resolution, blocks}``. A block is ``start``, ``end``,
+  ``{date, resolution, free, blocks}``. ``free`` true is a free day
+  even when ``blocks`` is empty. A block is ``start``, ``end``,
   ``title``, ``kind``, ``task_id``, and ``steps``. Clock times are
   ``HH:MM``. A null ``end`` is an open block (``Workout 5–``).
 * ``GET /api/schedule/week?start=YYYY-MM-DD`` returns
-  ``{start, end, dates, resolution, blocks}``. ``blocks`` is one flat
-  list; each block carries ``date``. This module groups that list by
-  date. At ``resolution`` ``week`` or ``month``, ``start`` and ``end``
-  are null and ``bucket`` is set, and the blocks are grouped by bucket.
+  ``{start, end, dates, resolution, free_days, blocks}``. ``blocks`` is
+  one flat list; each block carries ``date``. This module groups that
+  list by date. At ``resolution`` ``week`` or ``month``, ``start`` and
+  ``end`` are null and ``bucket`` is set, and the blocks are grouped
+  by bucket.
 * A step check is ``PATCH /api/tasks/{task_id}/steps/{step_id}``
-  with ``{done}``.
+  with ``{done, base_version}``. ``base_version`` comes from the step,
+  the task, or the schedule body. A missing one is HTTP 400. HTTP 409
+  means refetch.
 * Free hours are ``free_hours_per_week`` on ``GET /api/intake/{id}``.
-* ``POST /api/schedule/day`` with ``{date, free: true}`` marks a free day.
+  That document's ``version`` is the intake ``base_version``.
+* ``POST /api/schedule/day`` with ``{date, free, intake_id}`` marks a
+  free day.
 * ``POST /api/seance`` is Seance (``peon2/seance``). HTTP 404 or 503
   (including ``WOS_AI=off``) leaves the button disabled: AI is off.
 * A planning decision is ``POST /api/grimoire/inbox`` with
   ``{task_id, title, body}``. When that route is missing, the note is
   ``PATCH /api/plan/items/{id}`` ``notes``. Related updates wait for
   Apply.
-* Agent edits are ``GET /api/llm_actions``. Undo is
-  ``POST /api/llm_actions/{id}/undo``. HTTP 409 means the target
-  changed: the row stays.
+* Agent edits are ``GET /api/llm_actions``, ``{actions, limit}``,
+  newest first. Undo is ``POST /api/llm_actions/{id}/undo``. HTTP 409
+  means the target changed: the row stays.
 """
 
 from __future__ import annotations
@@ -141,6 +147,7 @@ def normalize_step(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "title": _text(raw.get("title")) or "Untitled",
         "minutes": _number(raw.get("minutes")),
         "done": raw.get("done") is True,
+        "version": _version(raw),
         "by": _text(raw.get("by")) or "human",
         "source": _text(raw.get("source")),
         "provenance": _text(raw.get("provenance")),
@@ -173,6 +180,7 @@ def normalize_block(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "status": _text(raw.get("status")).lower(),
         "reason": _text(raw.get("reason")),
         "wait": raw.get("wait") is True,
+        "version": _version(raw),
         "by": _text(raw.get("by")),
         "source": _text(raw.get("source")),
         "provenance": _text(raw.get("provenance")),
@@ -195,8 +203,11 @@ def normalize_day(payload: Mapping[str, Any] | None, day: str = "") -> dict[str,
         if norm:
             found.append(norm)
     found.sort(key=lambda block: (clock_minutes(block["start"]) is None, clock_minutes(block["start"]) or 0))
+    free = bool(isinstance(payload, Mapping) and payload.get("free") is True)
     return {
         "date": date_text,
+        "free": free,
+        "version": _version(payload if isinstance(payload, Mapping) else None),
         "blocks": found,
         "empty": len(found) == 0,
         "strip": format_strip(found),
@@ -242,6 +253,7 @@ def normalize_week(payload: Mapping[str, Any] | None, start: str = "") -> dict[s
     dates = _week_dates(body, monday)
     end = _text(body.get("end")) or (dates[-1] if dates else "")
     resolution = _text(body.get("resolution")) or "hour"
+    free_days = {_text(item)[:10] for item in body.get("free_days") or [] if _text(item)}
     blocks = _prepared_blocks(body)
     if resolution in {"week", "month"}:
         order: list[str] = []
@@ -258,13 +270,23 @@ def normalize_week(payload: Mapping[str, Any] | None, start: str = "") -> dict[s
             "dates": dates,
             "resolution": resolution,
             "days": [],
+            "free_days": sorted(free_days),
             "buckets": [{"bucket": key, "blocks": grouped[key]} for key in order],
         }
     by_date: dict[str, list[dict[str, Any]]] = {}
     for block in blocks:
         by_date.setdefault(block.get("date") or "", []).append(block)
     days_out = [
-        normalize_day({"date": iso, "resolution": resolution, "blocks": by_date.get(iso, [])}, iso)
+        normalize_day(
+            {
+                "date": iso,
+                "resolution": resolution,
+                "free": iso in free_days,
+                "version": _version(body),
+                "blocks": by_date.get(iso, []),
+            },
+            iso,
+        )
         for iso in dates
     ]
     return {
@@ -272,25 +294,71 @@ def normalize_week(payload: Mapping[str, Any] | None, start: str = "") -> dict[s
         "end": end,
         "dates": dates,
         "resolution": resolution,
+        "free_days": sorted(free_days),
         "days": days_out,
         "buckets": [],
     }
 
 
-def step_patch(done: bool) -> dict[str, bool]:
-    """Body for ``PATCH /api/tasks/{task_id}/steps/{step_id}``."""
+def _version(source: Mapping[str, Any] | None) -> int | None:
+    """``base_version`` or ``version`` on one record. Booleans are not versions."""
 
-    return {"done": bool(done)}
+    if not isinstance(source, Mapping):
+        return None
+    for key in ("base_version", "version"):
+        value = source.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+def step_base_version(
+    step: Mapping[str, Any] | None = None,
+    task: Mapping[str, Any] | None = None,
+    schedule: Mapping[str, Any] | None = None,
+) -> int | None:
+    """Version for a step PATCH: the step, then the task, then the schedule."""
+
+    for source in (step, task, schedule):
+        found = _version(source)
+        if found is not None:
+            return found
+    return None
+
+
+def step_patch(done: bool, base_version: int) -> dict[str, Any]:
+    """Body for ``PATCH /api/tasks/{task_id}/steps/{step_id}``.
+
+    ``base_version`` is required. Omitting it is HTTP 400 on the server.
+    """
+
+    if isinstance(base_version, bool) or not isinstance(base_version, int):
+        raise ValueError("base_version is required")
+    return {"done": bool(done), "base_version": base_version}
 
 
 def step_patch_path(task_id: Any, step_id: Any) -> str:
     return f"/api/tasks/{task_id}/steps/{step_id}"
 
 
-def free_day_body(day: str) -> dict[str, Any]:
-    """Assumed ``POST /api/schedule/day`` body. Pending on Peon #3."""
+def free_day_body(day: str, intake_id: str) -> dict[str, Any]:
+    """``POST /api/schedule/day`` body."""
 
-    return {"date": day, "free": True}
+    return {"date": day, "free": True, "intake_id": intake_id}
+
+
+def parse_actions(payload: Any) -> list[Any]:
+    """``GET /api/llm_actions`` is ``{actions, limit}``. A bare list still parses."""
+
+    if isinstance(payload, list):
+        return list(payload)
+    if isinstance(payload, Mapping) and isinstance(payload.get("actions"), list):
+        return list(payload["actions"])
+    return []
 
 
 def seance_availability(status: int | None) -> str:

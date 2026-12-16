@@ -263,11 +263,17 @@
     if (state.seance !== "ready") seance.disabled = true;
     root.appendChild(seance);
     root.appendChild(button("tool", "Free day", function () {
-      global.HorlogiumLoad.postFreeDay(state.date).then(function (result) {
+      var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
+      global.HorlogiumLoad.postFreeDay(state.date, plan).then(function (result) {
+        var status = result ? result.status : 0;
+        if (status === 409) {
+          refetchDay(state);
+          return;
+        }
         freeDays[state.date] = true;
         state.free = true;
-        state.blocks = [];
-        if (!result || result.state !== "ok") sampleLine("This choice is not saved.");
+        if (result && result.body && Array.isArray(result.body.blocks)) state.blocks = result.body.blocks;
+        if (!result || status < 200 || status >= 300) sampleLine("This choice is not saved.");
         paintDay(state);
       });
     }));
@@ -318,7 +324,7 @@
     if (strip) strip.textContent = state.free ? "Free day" : formatStrip(state.blocks);
     if (!timeline) return;
     timeline.replaceChildren();
-    if (state.free) {
+    if (state.free && !state.blocks.length) {
       var calm = document.createElement("p");
       calm.className = "free-day";
       calm.textContent = "This day is free.";
@@ -357,12 +363,23 @@
       var li = document.createElement("li");
       var check = button("step", step.title, function () {
         var next = !step.done;
-        global.HorlogiumLoad.postCheck(block.task_id, step.id, next).then(function (result) {
-          if (!result || result.state !== "ok") {
+        var version = stepBaseVersion(step, block, state.schedule, state.intakeVersion);
+        global.HorlogiumLoad.postCheck(block.task_id, step.id, next, version).then(function (result) {
+          var status = result ? result.status : 0;
+          if (status === 409) {
+            refetchDay(state);
+            return;
+          }
+          if (!result || status < 200 || status >= 300) {
             step.done = next;
             sampleLine("Checks on this page are not saved.");
           } else {
-            step.done = next;
+            step.done = result.body && result.body.step ? !!result.body.step.done : next;
+            state.notice = "";
+            if (result.body && result.body.intake && typeof result.body.intake.version === "number") {
+              state.intakeVersion = result.body.intake.version;
+              if (state.schedule) state.schedule.version = result.body.intake.version;
+            }
           }
           paintSteps(state);
         });
@@ -538,7 +555,7 @@
     var status = document.getElementById("status");
     if (status) {
       status.classList.remove("is-error");
-      status.textContent = state.free ? "Free day." : (state.blocks.length ? "" : "Nothing on this day.");
+      status.textContent = state.notice ? state.notice : (state.free ? "Free day." : (state.blocks.length ? "" : "Nothing on this day."));
     }
     if (global.HorlogiumPlan && state.date) {
       var when = document.getElementById("when");
@@ -561,6 +578,9 @@
       items: [],
       actions: [],
       seance: "off",
+      schedule: null,
+      intakeVersion: null,
+      notice: "",
       free: !!freeDays[date],
       showOutstanding: false,
       openTask: null,
@@ -576,11 +596,13 @@
     });
     var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
     global.HorlogiumLoad.getScheduleDay(date, plan).then(function (result) {
-      var body = result.body || { blocks: [] };
-      state.blocks = body.blocks || [];
+      applyDay(state, result.body || { blocks: [] });
       state.sample = !!result.sample;
       if (result.sample) sampleLine("Checks on this page are not saved.");
       paintDay(state);
+    });
+    global.HorlogiumLoad.getFreeHours(plan).then(function (result) {
+      if (result && typeof result.version === "number") state.intakeVersion = result.version;
     });
     if (global.HorlogiumPlan) {
       var from = HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(date), -7));
@@ -596,6 +618,44 @@
       paintAgent(state);
     });
     global.HorlogiumHome._dayState = state;
+  }
+
+  function stepBaseVersion(step, task, schedule, intakeVersion) {
+    function pick(source) {
+      if (!source) return null;
+      if (typeof source.base_version === "number") return source.base_version;
+      if (typeof source.version === "number") return source.version;
+      return null;
+    }
+    var found = pick(step);
+    if (found == null) found = pick(task);
+    if (found == null) found = pick(schedule);
+    if (found == null && typeof intakeVersion === "number") found = intakeVersion;
+    return found;
+  }
+
+  function applyDay(state, body) {
+    state.schedule = body || {};
+    state.blocks = (body && body.blocks) || [];
+    if (body && typeof body.version === "number") state.intakeVersion = body.version;
+    if (body && body.free === true) {
+      state.free = true;
+      if (state.date) freeDays[state.date] = true;
+    } else if (body && body.free === false) {
+      state.free = !!(state.date && freeDays[state.date]);
+    }
+  }
+
+  function refetchDay(state) {
+    state.notice = "Changed elsewhere.";
+    var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
+    global.HorlogiumLoad.getScheduleDay(state.date, plan).then(function (result) {
+      applyDay(state, result.body || { blocks: [] });
+      paintDay(state);
+    });
+    global.HorlogiumLoad.getFreeHours(plan).then(function (result) {
+      if (result && typeof result.version === "number") state.intakeVersion = result.version;
+    });
   }
 
   function weekLine(block) {
@@ -622,6 +682,10 @@
       });
     }
     var blocks = Array.isArray(body.blocks) ? body.blocks : [];
+    var freeSet = {};
+    (Array.isArray(body.free_days) ? body.free_days : []).forEach(function (iso) {
+      freeSet[text(iso).slice(0, 10)] = true;
+    });
     if (resolution === "week" || resolution === "month") {
       var order = [];
       var grouped = {};
@@ -649,7 +713,9 @@
     return {
       resolution: resolution,
       dates: dates,
-      days: dates.map(function (iso) { return { date: iso, blocks: byDate[iso] || [] }; }),
+      days: dates.map(function (iso) {
+        return { date: iso, blocks: byDate[iso] || [], free: !!freeSet[iso] };
+      }),
       buckets: []
     };
   }
@@ -666,7 +732,8 @@
       var heading = document.createElement("h2");
       heading.textContent = day.date;
       section.appendChild(heading);
-      if (freeDays[day.date]) {
+      var marked = !!(day.free || freeDays[day.date]);
+      if (marked && !(day.blocks || []).length) {
         var calm = document.createElement("p");
         calm.className = "free-day";
         calm.textContent = "This day is free.";
@@ -688,14 +755,28 @@
         if (state.seance !== "ready") seance.disabled = true;
         tools.appendChild(seance);
         tools.appendChild(button("tool", "Free day", function () {
-          global.HorlogiumLoad.postFreeDay(day.date).then(function (result) {
+          global.HorlogiumLoad.postFreeDay(day.date, state.plan || "").then(function (result) {
+            var status = result ? result.status : 0;
+            if (status === 409) {
+              var note = document.getElementById("status");
+              if (note) note.textContent = "Changed elsewhere.";
+              if (state.reload) state.reload();
+              return;
+            }
             freeDays[day.date] = true;
-            if (!result || result.state !== "ok") sampleLine("This choice is not saved.");
+            day.free = true;
+            if (!result || status < 200 || status >= 300) sampleLine("This choice is not saved.");
             paintWeek(state);
           });
         }));
         section.appendChild(tools);
       } else {
+        if (marked) {
+          var calmDay = document.createElement("p");
+          calmDay.className = "free-day";
+          calmDay.textContent = "This day is free.";
+          section.appendChild(calmDay);
+        }
         var strip = document.createElement("p");
         strip.className = "strip";
         strip.textContent = formatStrip(day.blocks);
@@ -736,18 +817,25 @@
     var bounds = global.HorlogiumPlan ? HorlogiumPlan.weekBounds(day) : { start: day };
     var start = global.HorlogiumPlan ? HorlogiumPlan.iso(bounds.start) : "";
     var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "";
-    var state = { days: [], buckets: [], seance: "off" };
+    var state = { days: [], buckets: [], seance: "off", plan: plan, start: start };
     global.HorlogiumLoad.probeSeance().then(function (status) {
       state.seance = seanceAvailability(status);
       paintWeek(state);
     });
-    global.HorlogiumLoad.getScheduleWeek(start, plan).then(function (result) {
-      var grouped = groupWeek(result.body || {}, start);
-      state.days = grouped.days;
-      state.buckets = grouped.buckets;
-      if (result.sample) sampleLine("");
-      paintWeek(state);
-    });
+    function loadWeek() {
+      global.HorlogiumLoad.getScheduleWeek(start, plan).then(function (result) {
+        var grouped = groupWeek(result.body || {}, start);
+        state.days = grouped.days;
+        state.buckets = grouped.buckets;
+        (state.days || []).forEach(function (day) {
+          if (day.free) freeDays[day.date] = true;
+        });
+        if (result.sample) sampleLine("");
+        paintWeek(state);
+      });
+    }
+    state.reload = loadWeek;
+    loadWeek();
   }
 
   function dialogParts() {
@@ -928,6 +1016,7 @@
     provenanceMarker: provenanceMarker,
     isBlocked: isBlocked,
     groupWeek: groupWeek,
+    stepBaseVersion: stepBaseVersion,
     actionLabel: actionLabel,
     blockedLabel: blockedLabel,
     waitingOn: waitingOn,
