@@ -1,0 +1,421 @@
+# Intake document `wizardos/intake@1`
+
+One JSON document is the intake, the task list, and the plan. A task
+record in that document is the record `core.planner.plan` reads. Plan
+items point at it by `id`. Nothing is translated between those steps.
+
+The file is `<data>/intakes/<id>.json`. `<data>` is `WOS_DATA_DIR` or
+`~/.wos-dev`. Writes use a temporary file in the same directory, then
+`fsync`, then `os.replace`. Each intake or plan write also copies the
+document to `<data>/history/<kind>-YYYYMMDD-HHMMSS.json` (`kind` is
+`intake` or `plan`). The last 50 snapshots of each kind are kept.
+`python3 -m core.devdb reset` leaves history in place. `reset --hard`
+deletes it.
+
+`GET /api/intake/{id}` returns this document. A session that has never
+been saved is not a 404: `answers` is `[]`, `progress.finished` is
+false, and `categories` is `[]`. That empty object is not written.
+
+Only `core.intake_api` registers `GET` and `PUT /api/intake/{id}`. A
+second registration of the same method and pattern raises.
+
+## Document
+
+```json
+{
+  "schema": "wizardos/intake@1",
+  "id": "year-2026",
+  "session": "year-2026",
+  "version": 1,
+  "year": 2026,
+  "updated": "2026-06-01T00:00:00Z",
+  "step": "intake",
+  "by": "human",
+  "helper": "",
+  "start": "2026-06-01",
+  "intake_date": "2026-06-01",
+  "horizon_end": "2026-06-28",
+  "hours_per_week": 20,
+  "blocked_dates": ["2026-06-06"],
+  "answers": [
+    {
+      "session": "year-2026",
+      "qid": "focus",
+      "id": "intake.year-2026.focus",
+      "author": "human",
+      "kind": "intake",
+      "category": "year-2026",
+      "version": 1,
+      "created": "2026-06-01T00:00:00Z",
+      "body": "Keep a synthetic demo house in order."
+    }
+  ],
+  "progress": {
+    "answered": 1,
+    "qids": ["focus"],
+    "finished": false,
+    "finish_id": null
+  },
+  "categories": [
+    {
+      "id": 1,
+      "name": "Personal",
+      "rank": 1,
+      "plan": "demo-2026",
+      "by": "human",
+      "version": 1,
+      "goals": [
+        {
+          "id": 1,
+          "name": "Chores",
+          "rank": 1,
+          "by": "human",
+          "version": 1,
+          "tasks": []
+        }
+      ],
+      "lists": []
+    }
+  ],
+  "tasks": [],
+  "notes": [],
+  "plan_items": []
+}
+```
+
+`lists` is the same array as `goals`. A list is a goal. Rank 1 is the
+highest priority. `session` is the intake id. `start` and `intake_date`
+are the same calendar day; the planner reads `intake_date`, and a year
+view reads `start`. When both are sent, `start` wins and both are stored
+as that day. `year` is that day's year when `start` is set. When
+`start` is omitted, `year` is the fallback a year view uses (1 January).
+
+`by` on every text-bearing record and on each step is `human`,
+`llm_written`, or `llm_formatted`. A stored `agent` is read back as
+`llm_written`. It defaults to `human`.
+
+## Answers and progress
+
+These fields have the same names and meaning as the session intake on
+`peon2/intake-api`:
+
+* `answers` is a list, in save order. Each answer has `session`, `qid`,
+  `id`, `author`, `kind`, `category`, `version`, `created`, and `body`.
+* `author` is `human`. The stored author is not taken from the request.
+* `kind` is `intake`. `id` defaults to `intake.<session>.<qid>`.
+* `category` is the session id.
+* `progress.answered` is the number of answers.
+* `progress.qids` is those qids in answer order.
+* `progress.finished` is true when `finish_id` is set.
+* `progress.finish_id` is the finish note id, or null.
+
+A PUT may send `answers` as that list, or as an object of qid to text.
+The object is stored as the list. `answers` is not a free-form map.
+
+## Categories, goals, and tasks
+
+`categories` is a list of `{id, name, rank, plan, by, version, goals, lists}`.
+On input, `title` is accepted as `name` for a category or a goal.
+
+Each goal is `{id, name, rank, by, version, tasks}`. Goal `tasks` are
+the parent tasks for that goal. A task's `steps` are its child tasks.
+Those children are the same records as the flat `tasks` entries with
+`parent_id` set. They are not separate year-plan rows.
+
+`tasks` at the top of the document is every task, parents and steps,
+without a nested `steps` array. `POST /api/plan/generate` passes that
+list to the planner unchanged.
+
+A task record:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Integer. Plan items use this as `task_id`. |
+| `title` | Task title. Input `name` is stored as `title`. |
+| `type` | `planning`, `work`, `sprint`, `recurring`, `habit-reserved`, or `wait`. |
+| `by` | `human`, `llm_written`, or `llm_formatted`. `agent` is stored as `llm_written`. |
+| `category_id`, `goal_id`, `list_id` | Integers. `goal_id` and `list_id` are the goal id. |
+| `category`, `list` | Category name and goal name. |
+| `parent_id` | Parent task id, or null. |
+| `est_minutes`, `minutes` | The same integer minute count when a guess is known. The planner reads `est_minutes`. A year view reads `minutes`. |
+| `cost` | Integer minor units (cents for USD). |
+| `cost_items` | Line items `{label, amount, currency}`. |
+| `kind` | `wait` or null. |
+| `wait_days`, `wait_text`, `plan_later` | Wait and "plan later" fields the planner reads. |
+| `session_hours` | Hours of one planning session. Default `1.5` when omitted. |
+| `span_days` | Working days in a planning span. Default `5`. Values outside `3`–`7` are clamped, and the plan row notes the clamp. |
+| `wait_for` | Optional text. When set, a zero-capacity wait sits before the last planning session. `wait_days` is that gap (default `2`). The note on the wait row is this text. |
+| `depends_on` | Task ids that must finish first. |
+| `recur` | Recurrence text. Input `recur_text` is stored as `recur`. |
+| `recur_rule` | The recurrence object from `docs/recur_rule.md`. |
+| `goal_rank` | Rank inside the category. |
+| `refs`, `source_note`, `notes` | Note ids linked to this task, and free text. A planning task collects scrolls this way. |
+
+Input aliases, stored once:
+
+* `hours` (a number of hours) becomes `minutes` and `est_minutes` when
+  those are absent. Task `hours` is not stored. A plan item's `hours`
+  is the scheduled duration, a different field.
+* `cost_cents` is stored as `cost` when `cost` is absent.
+* When `cost` is omitted and `cost_items` have integer amounts, `cost`
+  is the sum of those amounts.
+* When both `cost` and `cost_items` are sent, both are kept. `cost` is
+  the total a year view reads. It is not recomputed from the lines.
+
+Tasks sent on the category itself (not under a goal) stay on
+`categories[].tasks` and in the flat `tasks` list with no `goal_id`.
+
+## Planning spans and scrolls
+
+A task with `type` `planning`, and the placeholder created when
+`plan_later` is true, is multi-day work. The planner places one session
+of `session_hours` (default 1.5) on each of `span_days` working days
+(default 5, valid 3–7). A working day is a day that is not blocked and
+still has room for the whole session. An out-of-range `span_days` is
+clamped, and each session row reports `span_days N clamped to M`.
+
+When `wait_for` is set, the planner places all but the last session,
+then a zero-capacity wait of `wait_days` calendar days (default 2,
+including blocked dates), then the last session. The wait row's `notes`
+is the `wait_for` text, its `hours` are 0, and its `type` is `wait`.
+The flagged step depends on the planning task and starts the day after
+the last session.
+
+A scroll is a Dump note captured at any time and filed in the Grimoire.
+`POST /api/grimoire/inbox` accepts `task_id` on an item. That note id is
+appended to the task's `refs`. If the task has no `source_note`, it is
+set to the same id. Plan items for that task include `refs`. JSON rows,
+the TSV `refs` column, and the iCalendar description do too.
+
+## Plan generate and plan items
+
+`POST /api/plan/generate` accepts:
+
+```json
+{
+  "intake_id": "year-2026",
+  "source": "seance",
+  "model": "builtin",
+  "estimates": [],
+  "plan": {}
+}
+```
+
+`source` and `model` are echoed. `estimates` and `plan` are accepted
+and are not written as the schedule. The month buckets in that `plan`
+are not dated plan items. This route runs the planner and stores one
+plan item per scheduled row.
+
+```json
+{
+  "id": "plan-year-2026",
+  "status": "generated",
+  "intake_id": "year-2026",
+  "source": "seance",
+  "model": "builtin",
+  "items": [
+    {
+      "id": 1,
+      "version": 1,
+      "intake_id": "year-2026",
+      "task_id": 1,
+      "title": "Sweep the demo hall",
+      "type": "work",
+      "start": "2026-06-01",
+      "end": "2026-06-01",
+      "hours": 1.5,
+      "done": false,
+      "rank": 1,
+      "notes": "",
+      "wait": false,
+      "category": "Home",
+      "list": "Demo upkeep",
+      "source_note": null,
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": [],
+      "by": "human"
+    }
+  ],
+  "unscheduled": [],
+  "overload_weeks": []
+}
+```
+
+Every plan item, including each object in `items`, in
+`GET /api/plan/items`, and in the `item` of a PATCH response, carries:
+
+* `category_rank` — the category's rank. `1` is first.
+* `goal_rank` — the goal's rank within that category. `1` is first.
+* `depends_on` — task ids that must finish first, or `[]`. A planning
+  placeholder lists the ids it inherits from the flagged step. The
+  flagged step's list includes its planning task's id.
+
+`GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD` returns items whose
+span overlaps that inclusive range:
+
+```json
+{
+  "from": "2026-06-01",
+  "to": "2026-06-28",
+  "items": []
+}
+```
+
+`GET /api/plan/items?task_id=1,2,3` returns the plan items for those
+task ids and does not require a date range. The value is a
+comma-separated list of positive integers. The item objects are the
+same shape as every other plan item.
+
+```json
+{
+  "task_id": [1, 2, 3],
+  "items": []
+}
+```
+
+`from` and `to` may be sent with `task_id`. The items are the
+intersection: those tasks, and a span that overlaps the inclusive
+range. That response also includes `from` and `to`.
+
+A `task_id` value that is not that list is HTTP 400. The body is plain
+text, one sentence, not a JSON object:
+
+```
+task_id must be a comma-separated list of task ids
+```
+
+`GET /api/plan/<id>.json`, `.tsv`, and `.ics` export the plan
+`POST /api/plan/generate` stored. `<id>` is that response's `id`,
+for example `plan-house.json` for intake `house`. Only
+`core.plan_export` registers this route. An unknown id is HTTP 404
+and the body is the plain text `unknown plan`.
+
+JSON is `rows`, `overload_weeks`, and `unscheduled`. Each row is one
+stored plan item and keeps `task_id`, `title`, `type`, `start`, `end`,
+`hours`, `notes`, `wait`, `refs`, `category_rank`, `goal_rank`, and
+`depends_on`. TSV and iCalendar keep their existing columns. A file
+written from stored items has an empty `overload_weeks` and an empty
+`unscheduled`.
+
+`PATCH /api/plan/items/{id}` changes `start`, `end`, `done`, or `rank`.
+Send `base_version`. A stale `base_version` is HTTP 409 and does not
+write. After a successful write the response is HTTP 200. Dependency
+problems are not an error status. They come back as `conflicts`, a list
+of plain sentences. An empty list means the new span still respects
+`depends_on`. The edit is kept either way.
+
+```json
+{
+  "item": {
+    "id": 2,
+    "version": 2,
+    "intake_id": "year-2026",
+    "task_id": 4,
+    "title": "Fold the demo towels",
+    "type": "work",
+    "start": "2026-06-01",
+    "end": "2026-06-01",
+    "hours": 8,
+    "done": false,
+    "rank": 2,
+    "notes": "",
+    "wait": false,
+    "category": "Personal",
+    "list": "Chores",
+    "source_note": null,
+    "refs": [],
+    "category_rank": 1,
+    "goal_rank": 1,
+    "depends_on": [3],
+    "by": "human"
+  },
+  "conflicts": [
+    "starts 2026-06-01 before predecessor 3 ends 2026-06-01"
+  ]
+}
+```
+
+`PUT /api/intake/{id}` sends the same document, plus optional
+`base_version`. The first save omits `base_version`. A stale
+`base_version` is HTTP 409 and does not write. Nested
+`categories[].goals[].tasks` (or `lists`) on a body that is not already
+`wizardos/intake@1` with a `tasks` array is expanded once into the flat
+`tasks` list. A later PUT of this schema keeps that `tasks` array.
+
+## Grimoire chapters
+
+Saving an intake writes one Markdown file per category at
+`<data>/grimoire/intake/<category-slug>.md`. The chapter lists the
+category's goals, tasks, and the text of each task's source note.
+`POST /api/grimoire/export` with `{"intake_id": "<id>"}` writes them
+again, as does `python3 -m core.devdb export --data DIR`.
+
+## Commitments and the week template
+
+The intake may include `commitments` and `week_template`. A commitment
+is `{id, title, kind, when_text, rrule, start_time, end_time, date, by}`.
+`kind` is `work`, `chore`, `workout`, `social`, `birthday`, or `other`.
+`when_text` is kept verbatim. `rrule` is an RFC 5545 string when the
+text matches a known pattern (`weekdays 8-3`, `8am-3pm weekdays`,
+`every Sat`, `Saturdays 10-12`, `gym Mon Wed Fri 5-6pm`,
+`Mom's birthday March 4`). Otherwise `rrule` is null and `unparsed` is
+true. Nothing is guessed.
+
+`week_template` is `mon` through `sun`, each a list of
+`{start, end, label, kind, by}` in `HH:MM`. `waking_window` defaults to
+`07:00`–`22:00`. `free_hours_per_week` is the waking week minus the
+template and weekly commitments. Planning uses that number instead of
+`hours_per_week` when it is set. Yearly dates do not reduce the week.
+
+`resolution` is `minute`, `hour`, `day`, `week`, or `month`. The
+default is `hour`. At `week` or `month`, schedule and plan responses
+set `start_time` and `end_time` to null and set `bucket` to the ISO
+week or `YYYY-MM`.
+
+## Schedule
+
+`GET /api/schedule/day?date=YYYY-MM-DD&intake_id=` returns
+`{date, resolution, blocks}`. `GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
+returns `{start, end, dates, resolution, blocks}`. A block is
+`{start, end, title, kind, task_id, steps}`. `steps` is
+`[{id, title, minutes, done, by}]`. Commitments and the template are
+placed first. Task steps fill the free gaps. A wait is `status:
+"blocked"` and `reason` `"Waiting on X"`, and still has `wait: true`.
+
+Each task and plan item may include `sprint`: `{start, end, days, hours}`
+from the first scheduled step through the goal. Steps keep `kind`,
+`wait_days`, and `plan_later`, and add `accepted` (default true).
+
+## Provenance
+
+`POST /api/llm_actions` with `{intake_id, target, field, after, by}`
+writes the field and stores `{id, at, target, field, before, after, by}`.
+`target` is `tasks/{id}`, `tasks/{id}/steps/{step_id}`, or
+`commitments/{id}`. `POST /api/llm_actions/{id}/undo` restores
+`before`. If the field is no longer `after`, the response is HTTP 409
+and nothing is written.
+
+`POST /api/tasks/{task_id}/steps` adds steps and skips any whose
+normalized title is on that task's `rejected_steps`.
+`POST /api/tasks/{task_id}/steps/{step_id}/reject` and
+`PATCH /api/tasks/{task_id}/steps/{step_id}` with `accepted: false`
+or `rejected: true` set `accepted` false and remember the title.
+A stale `base_version` is HTTP 409.
+
+## Budget
+
+`GET` and `PUT /api/budget/{id}` use
+`{savings_goals[{title, amount, by_date, by}], investment_goals, monthly_spending[{category, amount, by}], planned_purchases[{title, amount, task_id, by}], version}`.
+Amounts are integer minor units, the same unit as `core/ledger.py`.
+The first PUT omits `base_version`. A stale `base_version` is HTTP 409.
+
+`POST /api/budget/{id}/import-costs` with `{intake_id}` copies each
+task's `cost_items`. When a task has none, dollar amounts in `notes`
+or `cost_text` are parsed with the ledger scanner. A later import does
+not add the same task, title, and amount again.
+
+`GET /api/budget/{id}.md` is the master Markdown document: goals,
+monthly spending, planned purchases with the linked task title, and
+totals. An unknown id is HTTP 404 `unknown budget`.
