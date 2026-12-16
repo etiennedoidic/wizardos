@@ -55,6 +55,7 @@ from core.agent_store import (
     store_from_request,
     text_field,
 )
+from core.devdb import active_data_dir, clear_active_data_dir
 from core.seance_agent import propose_fit
 from core.seance_llm import (
     LOG,
@@ -62,12 +63,13 @@ from core.seance_llm import (
     ai_off,
     bind_secret,
     fail,
+    optional_key,
     parse_json_object,
     reset_secret,
+    scrub,
     scrub_data,
     try_complete,
     unexpected,
-    optional_key,
 )
 
 API_INBOX = "/api/grimoire/inbox"
@@ -137,22 +139,70 @@ def register(router: Any) -> None:
         router.add(method, pattern, handlers[name])
 
 
-def with_suggestions(
-    bundle: Mapping[str, Any],
-    text: str,
-    context: Mapping[str, Any] | None = None,
-    *,
-    secret: str = "",
-) -> dict[str, Any]:
-    """Return ``bundle`` plus ``suggestions``. Never raises."""
+def with_suggestions(bundle, text, context=None, secret=""):
+    """Return ``bundle`` with ``suggestions`` added.
 
-    merged = dict(bundle)
+    ``context`` is ``{intake_id, note_id, notes}`` from the inbox handler.
+    Prior notes and goals are read from the intake that handler just
+    stored. ``WOS_AI=off`` uses heuristics and never raises. An empty
+    result, or any exception, returns ``bundle`` unchanged.
+    """
+
     try:
-        merged["suggestions"] = suggest(text, context, secret=secret)
+        if not isinstance(bundle, Mapping):
+            return bundle
+        key = secret if isinstance(secret, str) and secret else optional_key()
+        found = suggest(
+            text if isinstance(text, str) else "",
+            _intake_context(context),
+            secret=key,
+        )
+        if not found:
+            return bundle
+        merged = dict(bundle)
+        merged["suggestions"] = found
+        return merged
     except Exception as exc:
-        LOG.error("scroll suggestions failed: %s", exc)
-        merged["suggestions"] = []
-    return merged
+        LOG.error("scroll suggestions failed: %s", scrub(str(exc), (secret,) if isinstance(secret, str) and secret else ()))
+        return bundle
+    finally:
+        clear_active_data_dir()
+
+
+def _intake_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Fill goals, year, and earlier notes. The handler only passes the new note."""
+
+    ctx = dict(context or {})
+    intake_id = ctx.get("intake_id")
+    directory = active_data_dir()
+    if not isinstance(intake_id, str) or not intake_id.strip() or directory is None:
+        return ctx
+    try:
+        store = PlanStore(directory)
+        note_id = ctx.get("note_id")
+        supplied = [
+            note
+            for note in ctx.get("notes") or []
+            if isinstance(note, Mapping) and note.get("id") != note_id
+        ]
+        prior = [
+            note
+            for note in store.list_notes(intake_id.strip())
+            if note.get("id") != note_id
+        ]
+        merged_notes: dict[Any, Any] = {}
+        for note in prior + supplied:
+            merged_notes[note.get("id")] = note
+        ctx["notes"] = list(merged_notes.values())
+        if not ctx.get("goals"):
+            ctx["goals"] = store.list_goals(intake_id.strip())
+        if "year" not in ctx:
+            doc = store.db.get_intake(intake_id.strip()) or {}
+            ctx["year"] = _year(doc.get("start"))
+    except Exception as exc:
+        LOG.error("scroll context failed: %s", scrub(str(exc), ()))
+        return dict(context or {})
+    return ctx
 
 
 def suggest(

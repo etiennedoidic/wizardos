@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -15,12 +16,13 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from core.agent_store import PlanStore
+from core.grimoire_inbox import _handle_post
 from core.grimoire_inbox import register as register_inbox
 from core.provenance import register as register_provenance
-from core.scroll_suggest import API_APPLY, API_INBOX, heuristic_suggestions, register
+from core.scroll_suggest import API_APPLY, API_INBOX, heuristic_suggestions, register, with_suggestions
 from core.seance_agent import register as register_agent
 from core.seance_llm import MESSAGES_URL
-from tests.test_grimoire import _Config, _FakeRouter
+from tests.test_grimoire import _Config, _FakeRouter, _Request
 
 SECRET = "sk-ant-scroll-suggest-key-44aa91"
 
@@ -309,6 +311,172 @@ class ModelSuggestionTest(ScrollTest):
         self.assertIn("calendar", self.kinds(payload["suggestions"]))
         self.assertTrue(started.wait(1))
         self.assertNotIn(SECRET, json.dumps(payload))
+
+
+class InboxHandlerExamplesTest(ScrollTest):
+    """Etienne's four scrolls, through ``core.grimoire_inbox._handle_post``."""
+
+    def handle(self, text: str, intake_id: str = "house"):
+        body = json.dumps({"intake_id": intake_id, "kind": "Dump", "text": text}).encode("utf-8")
+        request = _Request("POST", API_INBOX, {}, {}, body, {}, self.config)
+        result = _handle_post(request)
+        self.assertIsInstance(result, tuple)
+        status, payload = result
+        self.assertEqual(status, 201, payload)
+        self.assertEqual(_handle_post.__module__, "core.grimoire_inbox")
+        return payload
+
+    def test_wos_ai_off_examples(self) -> None:
+        self.assertEqual(os.environ["WOS_AI"], "off")
+        todo = self.handle(TODO)
+        self.assertIn("estimate", self.kinds(todo["suggestions"]))
+        pin = next(item for item in todo["suggestions"] if item["kind"] == "pin")
+        self.assertEqual(pin["payload"]["scope"], "week")
+        titles = [task["text"] for task in next(item for item in todo["suggestions"] if item["kind"] == "estimate")["payload"]["tasks"]]
+        self.assertEqual(titles, ["mend the gate", "stack firewood"])
+
+        bucket = self.handle(BUCKET)
+        seance = next(item for item in bucket["suggestions"] if item["kind"] == "seance")
+        self.assertIn("budget", seance["label"].casefold())
+        self.assertIn("schedule", seance["label"].casefold())
+        self.assertNotIn("estimate", self.kinds(bucket["suggestions"]))
+
+        store = self.store()
+        store.add_note("house", "Business ideas\nA running list of ways to earn.", note_id="business-ideas")
+        goal = store.add_goal("house", "extra $1000 a year", category="Business")
+        ideas = self.handle(IDEAS)
+        append = next(item for item in ideas["suggestions"] if item["kind"] == "append_note")
+        link = next(item for item in ideas["suggestions"] if item["kind"] == "link_goal")
+        self.assertEqual(append["payload"]["note_id"], "business-ideas")
+        self.assertEqual(link["payload"]["goal_id"], goal["id"])
+
+        birthdays = self.handle(BIRTHDAYS)
+        calendar = [item for item in birthdays["suggestions"] if item["kind"] == "calendar"]
+        self.assertEqual(len(calendar), 1)
+        self.assertEqual(
+            [(item["name"]["text"], item["date"]) for item in calendar[0]["payload"]["commitments"]],
+            [("Ada", "2026-03-03"), ("Bea", "2026-11-02"), ("Cio", "2026-06-14")],
+        )
+        self.urlopen.assert_not_called()
+
+    def test_mocked_model_examples(self) -> None:
+        os.environ["WOS_AI"] = ""
+        os.environ["ANTHROPIC_API_KEY"] = SECRET
+        store = self.store()
+        store.add_note("house", "Business ideas\nA running list of ways to earn.", note_id="business-ideas")
+        goal = store.add_goal("house", "extra $1000 a year", category="Business")
+        replies = {
+            "mend the gate": {
+                "suggestions": [
+                    {
+                        "kind": "estimate",
+                        "label": "Estimate these tasks so they can be placed in the week",
+                        "payload": {"tasks": ["mend the gate", "stack firewood"], "scope": "week"},
+                    },
+                    {
+                        "kind": "pin",
+                        "label": "Pin this to the week",
+                        "payload": {"scope": "week", "titles": ["mend the gate", "stack firewood"]},
+                    },
+                ]
+            },
+            "swim in the river": {
+                "suggestions": [
+                    {
+                        "kind": "seance",
+                        "label": "Start a planning Seance to fit this into the budget and schedule",
+                        "payload": {"text": BUCKET},
+                    }
+                ]
+            },
+            "grow basil": {
+                "suggestions": [
+                    {
+                        "kind": "append_note",
+                        "label": "Append this to Business ideas",
+                        "payload": {"note_id": "business-ideas", "text": IDEAS},
+                    },
+                    {
+                        "kind": "link_goal",
+                        "label": "Link these to extra $1000 a year",
+                        "payload": {"goal_id": goal["id"], "titles": ["grow basil or loofah", "chicken caretaking"]},
+                    },
+                ]
+            },
+            "Ada 3 March": {
+                "suggestions": [
+                    {
+                        "kind": "calendar",
+                        "label": "Add 3 birthday commitments",
+                        "payload": {
+                            "commitments": [
+                                {"name": "Ada", "date": "2026-03-03"},
+                                {"name": "Bea", "date": "2026-11-02"},
+                                {"name": "Cio", "date": "2026-06-14"},
+                            ]
+                        },
+                    }
+                ]
+            },
+        }
+
+        def urlopen(req, timeout=None):
+            self.assertEqual(req.get_header("X-api-key"), SECRET)
+            raw = req.data.decode("utf-8")
+            self.assertNotIn(SECRET, raw)
+            match = next(reply for marker, reply in replies.items() if marker in raw)
+            return _Response(_reply(json.dumps(match)))
+
+        self.urlopen.side_effect = urlopen
+        todo = self.handle(TODO)
+        self.assertEqual(
+            [task["text"] for task in next(item for item in todo["suggestions"] if item["kind"] == "estimate")["payload"]["tasks"]],
+            ["mend the gate", "stack firewood"],
+        )
+        self.assertEqual(next(item for item in todo["suggestions"] if item["kind"] == "pin")["payload"]["scope"], "week")
+        bucket = self.handle(BUCKET)
+        self.assertIn("seance", self.kinds(bucket["suggestions"]))
+        self.assertNotIn("estimate", self.kinds(bucket["suggestions"]))
+        ideas = self.handle(IDEAS)
+        self.assertEqual(
+            next(item for item in ideas["suggestions"] if item["kind"] == "append_note")["payload"]["note_id"],
+            "business-ideas",
+        )
+        self.assertEqual(
+            next(item for item in ideas["suggestions"] if item["kind"] == "link_goal")["payload"]["goal_id"],
+            goal["id"],
+        )
+        birthdays = self.handle(BIRTHDAYS)
+        self.assertEqual(
+            [item["date"] for item in birthdays["suggestions"][0]["payload"]["commitments"]],
+            ["2026-03-03", "2026-11-02", "2026-06-14"],
+        )
+        self.assertGreaterEqual(self.urlopen.call_count, 4)
+        self.assertNotIn(SECRET, json.dumps([todo, bucket, ideas, birthdays]))
+
+    def test_nothing_to_suggest_and_errors_leave_the_bundle(self) -> None:
+        plain = self.handle("no marker here")
+        self.assertIn("notes", plain)
+        self.assertNotIn("suggestions", plain)
+        bundle = {"notes": [{"id": "kept"}], "tasks": []}
+
+        def explode(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        import core.scroll_suggest as live
+
+        namespaces = [with_suggestions.__globals__]
+        if live.__dict__ is not with_suggestions.__globals__:
+            namespaces.append(live.__dict__)
+        with ExitStack() as stack:
+            for namespace in namespaces:
+                stack.enter_context(mock.patch.dict(namespace, {"suggest": explode}))
+            returned = with_suggestions(bundle, TODO, {"intake_id": "house", "note_id": "kept", "notes": []})
+            self.assertIs(returned, bundle)
+            self.assertNotIn("suggestions", returned)
+            status_payload = self.handle(TODO)
+        self.assertNotIn("suggestions", status_payload)
+        self.assertEqual(status_payload["notes"][0]["text"], TODO)
 
 
 if __name__ == "__main__":

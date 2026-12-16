@@ -17,7 +17,7 @@ static files and every route registered by:
 * habit log
 * intake (``GET`` and ``PUT /api/intake/{id}``)
 * plan generate, items, and item patch
-* schedule day and week
+* schedule day, free day, and week
 * provenance, step rejection, and budget
 * grimoire inbox
 

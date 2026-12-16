@@ -30,6 +30,7 @@ Commands, from the repository root::
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import os
 import tempfile
@@ -706,6 +707,26 @@ def export_chapters(data_dir: Path | str | None = None, intake_id: str | None = 
         return db.export_markdown(intake_id)
 
 
+# The inbox hook runs after ``open_from_request`` returns. The directory
+# stays visible on this context until the hook reads it.
+_ACTIVE_DATA_DIR: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "wos_active_data_dir",
+    default=None,
+)
+
+
+def active_data_dir() -> Path | None:
+    """Data directory of the request open that just finished, if any."""
+
+    return _ACTIVE_DATA_DIR.get()
+
+
+def clear_active_data_dir() -> None:
+    """Drop the directory remembered for the scroll hook."""
+
+    _ACTIVE_DATA_DIR.set(None)
+
+
 def request_data_dir(request: Any) -> Path:
     config = getattr(request, "config", None)
     data_dir = getattr(config, "data_dir", None) if config is not None else None
@@ -743,7 +764,9 @@ def optional_version(payload: Mapping[str, Any]) -> int | None:
 
 @contextmanager
 def open_from_request(request: Any) -> Iterator[DevDB]:
-    db = DevDB.open(request_data_dir(request))
+    directory = request_data_dir(request)
+    _ACTIVE_DATA_DIR.set(directory)
+    db = DevDB.open(directory)
     try:
         yield db
     finally:
@@ -981,6 +1004,7 @@ def empty_intake(intake_id: str) -> dict[str, Any]:
         "waking_window": {"start": "07:00", "end": "22:00"},
         "resolution": "hour",
         "free_hours_per_week": None,
+        "free_days": [],
         "answers": [],
         "progress": {
             "answered": 0,
@@ -1623,6 +1647,7 @@ def _task_record(
         "cost_items": _object_list(raw.get("cost_items", []), "cost_items"),
         "refs": _string_list(raw.get("refs", []), "refs"),
         "source_note": source_note,
+        "done": raw.get("done") is True,
         "notes": raw.get("notes") if isinstance(raw.get("notes"), str) else "",
         "category": raw.get("category") if isinstance(raw.get("category"), str) else None,
         "list": raw.get("list") if isinstance(raw.get("list"), str) else None,

@@ -22,9 +22,15 @@ class PluginRouteTest(unittest.TestCase):
         paths = {pattern for _method, pattern, _compiled, _handler in router.routes}
         self.assertIn("/api/grimoire/inbox", paths)
         self.assertEqual(sum(1 for pattern in paths if pattern == "/api/grimoire/inbox"), 1)
+        self.assertEqual(
+            sum(1 for method, pattern, _compiled, _handler in router.routes if method == "POST" and pattern == "/api/grimoire/inbox"),
+            1,
+        )
         self.assertNotIn("/api/seance/actions/{id}/undo", paths)
+        self.assertIn("/api/llm_actions", paths)
         self.assertIn("/api/llm_actions/{id}/undo", paths)
         self.assertIn("/api/tasks/{task_id}/steps", paths)
+        self.assertIn("/api/tasks/{task_id}/steps/{step_id}", paths)
         self.assertIn("/api/tasks/{task_id}/steps/{step_id}/reject", paths)
         self.assertIn("/api/budget/{id}", paths)
         self.assertIn("/api/grimoire/inbox/suggestions/apply", paths)
