@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-11",
+  "blocks": [
+    {
+      "start": "07:00",
+      "end": "08:00",
+      "title": "Chores",
+      "kind": "task",
+      "task_id": 12,
+      "steps": [
+        {"id": "chore-sweep", "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"},
+        {"id": "chore-bench", "title": "Clear the bench", "minutes": 15, "done": false, "by": "human"}
+      ]
+    },
+    {
+      "start": "08:00",
+      "end": "15:00",
+      "title": "Work",
+      "kind": "task",
+      "task_id": 1,
+      "steps": [
+        {"id": "work-top", "title": "Flatten the bench top", "minutes": 180, "done": false, "by": "human"},
+        {"id": "work-note", "title": "Note the thickness", "minutes": 15, "done": false, "by": "llm_formatted"}
+      ]
+    },
+    {
+      "start": "15:00",
+      "end": "17:00",
+      "title": "Palmwizard",
+      "kind": "task",
+      "task_id": 8,
+      "type": "planning",
+      "steps": [
+        {"id": "palm-sheet", "title": "Sketch the year sheet", "minutes": 90, "done": false, "by": "llm_written"}
+      ]
+    },
+    {
+      "start": "17:00",
+      "end": "",
+      "title": "Workout",
+      "kind": "task",
+      "task_id": 11,
+      "steps": [
+        {"id": "lift-press", "title": "Three easy sets", "minutes": 30, "done": false, "by": "human"}
+      ]
+    }
+  ]
+}

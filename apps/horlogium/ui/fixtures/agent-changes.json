@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "id": 901,
+      "task_id": 80,
+      "title": "Sketch the bench joint",
+      "by": "agent",
+      "summary": "Moved the first session to 22 March",
+      "undo": {
+        "start": "2027-03-15",
+        "end": "2027-03-15",
+        "base_version": 1
+      }
+    }
+  ]
+}

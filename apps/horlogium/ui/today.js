@@ -432,6 +432,13 @@
   }
 
   function shift(which) {
+    if (window.HorlogiumHome && window.HorlogiumPlan) {
+      var step = which === "next" ? 1 : -1;
+      var nextDay = HorlogiumPlan.addDays(HorlogiumPlan.selectedDate(), step);
+      history.replaceState(null, "", HorlogiumPlan.pageHref("today.html", HorlogiumPlan.iso(nextDay)));
+      HorlogiumHome.mountDay();
+      return;
+    }
     if (!view || !view[which]) return;
     if (window.HorlogiumPlan) {
       history.replaceState(null, "", HorlogiumPlan.pageHref("today.html", view[which]));
@@ -492,6 +499,7 @@
   if (pagePrev) pagePrev.addEventListener("click", function () { lanePage -= 1; if (itemSession) paintLanes(); });
   if (pageNext) pageNext.addEventListener("click", function () { lanePage += 1; if (itemSession) paintLanes(); });
 
-  if (window.HorlogiumPlan) loadItems();
+  if (window.HorlogiumHome) HorlogiumHome.mountDay();
+  else if (window.HorlogiumPlan) loadItems();
   else load();
 })();

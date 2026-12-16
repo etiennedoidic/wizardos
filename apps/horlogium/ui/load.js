@@ -12,6 +12,10 @@
   var FIXTURE_JSON = "fixtures/plan.json";
   var FIXTURE_TSV = "fixtures/plan.tsv";
   var FIXTURE_ITEMS = "fixtures/items.json";
+  var FIXTURE_DAY = "fixtures/schedule-day.json";
+  var FIXTURE_WEEK = "fixtures/schedule-week.json";
+  var FIXTURE_FREE = "fixtures/free-hours.json";
+  var FIXTURE_AGENT = "fixtures/agent-changes.json";
   var SAMPLE_LABEL = "Sample data";
   var UNSAVED_LABEL = "Sample data. Edits on this page are not saved.";
   var PROFILE_KEY = "wos.profile";
@@ -171,6 +175,128 @@
     });
   }
 
+  function readJsonOk(url) {
+    return read(url, "json").then(function (result) {
+      if (!result || result.state !== "ok") return result || { state: "fallback" };
+      try {
+        return { state: "ok", body: JSON.parse(result.text) };
+      } catch (err) {
+        return { state: "fallback" };
+      }
+    });
+  }
+
+  /* GET /api/schedule/day?date=YYYY-MM-DD → {date, blocks}.
+     A 404 or a non-JSON body is the fixture, filtered to that date.
+     An empty block list is a real empty day. */
+  function getScheduleDay(day) {
+    var url = api("/api/schedule/day" + query({ date: day }));
+    return readJsonOk(url).then(function (result) {
+      if (result && result.state === "ok" && result.body && Array.isArray(result.body.blocks)) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return readJsonOk(FIXTURE_DAY).then(function (fix) {
+        var body = fix && fix.state === "ok" ? fix.body : { date: day, blocks: [] };
+        if (!body || !Array.isArray(body.blocks)) body = { date: day, blocks: [] };
+        var blocks = body.date && day && body.date !== day ? [] : body.blocks;
+        return { state: "fallback", body: { date: day, blocks: blocks }, sample: true };
+      });
+    });
+  }
+
+  /* GET /api/schedule/week?start=YYYY-MM-DD → {start, days:[{date, blocks}]}. */
+  function getScheduleWeek(start) {
+    var url = api("/api/schedule/week" + query({ start: start }));
+    return readJsonOk(url).then(function (result) {
+      if (result && result.state === "ok" && result.body && Array.isArray(result.body.days)) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return readJsonOk(FIXTURE_WEEK).then(function (fix) {
+        var body = fix && fix.state === "ok" ? fix.body : { start: start, days: [] };
+        return { state: "fallback", body: body, sample: true };
+      });
+    });
+  }
+
+  /* Step check-off uses the oplog Horlogium already owns.
+     PATCH /api/plan/items changes the plan item, not the step. */
+  function postCheck(fields) {
+    return read(api("/api/oplog"), "json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields || {})
+    });
+  }
+
+  /* POST /api/schedule/day {date, free:true} is pending on Peon #3.
+     A 404 keeps the choice for this page and the Sample data label. */
+  function postFreeDay(day) {
+    return read(api("/api/schedule/day"), "json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: day, free: true })
+    });
+  }
+
+  /* POST /api/seance. 404 or 503 (WOS_AI=off) means AI is off. */
+  function probeSeance() {
+    return fetch(api("/api/seance"), { method: "GET", cache: "no-store" }).then(function (res) {
+      return res.status;
+    }, function () {
+      return null;
+    });
+  }
+
+  function postSeance(day) {
+    return fetch(api("/api/seance"), {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "Plan " + day + ".", context_note_ids: [] })
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        return { status: res.status, text: text };
+      });
+    }, function () {
+      return { status: 0, text: "" };
+    });
+  }
+
+  /* GET /api/plan/free-hours is pending. The fixture is 28. */
+  function getFreeHours(plan) {
+    var url = api("/api/plan/free-hours" + query({ intake_id: plan || "" }));
+    return readJsonOk(url).then(function (result) {
+      if (result && result.state === "ok" && result.body && typeof result.body.weekly_free_hours === "number") {
+        return { state: "ok", hours: result.body.weekly_free_hours, sample: false };
+      }
+      return readJsonOk(FIXTURE_FREE).then(function (fix) {
+        var hours = fix && fix.body && typeof fix.body.weekly_free_hours === "number" ? fix.body.weekly_free_hours : 28;
+        return { state: "fallback", hours: hours, sample: true };
+      });
+    });
+  }
+
+  function getAgentChanges() {
+    return readJsonOk(api("/api/plan/agent-changes")).then(function (result) {
+      if (result && result.state === "ok" && result.body && Array.isArray(result.body.changes)) {
+        return { state: "ok", changes: result.body.changes, sample: false };
+      }
+      return readJsonOk(FIXTURE_AGENT).then(function (fix) {
+        var changes = fix && fix.body && Array.isArray(fix.body.changes) ? fix.body.changes : [];
+        return { state: "fallback", changes: changes, sample: true };
+      });
+    });
+  }
+
+  /* POST /api/grimoire/inbox, else the caller PATCHes plan item notes. */
+  function postDecision(taskId, text) {
+    return read(api("/api/grimoire/inbox"), "json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: taskId, title: "Decision", body: text })
+    });
+  }
+
   function patchItem(id, fields) {
     var url = api("/api/plan/items/" + encodeURIComponent(id));
     return fetch(url, {
@@ -278,6 +404,10 @@
     FIXTURE_JSON: FIXTURE_JSON,
     FIXTURE_TSV: FIXTURE_TSV,
     FIXTURE_ITEMS: FIXTURE_ITEMS,
+    FIXTURE_DAY: FIXTURE_DAY,
+    FIXTURE_WEEK: FIXTURE_WEEK,
+    FIXTURE_FREE: FIXTURE_FREE,
+    FIXTURE_AGENT: FIXTURE_AGENT,
     SAMPLE_LABEL: SAMPLE_LABEL,
     UNSAVED_LABEL: UNSAVED_LABEL,
     PROFILE_KEY: PROFILE_KEY,
@@ -288,6 +418,15 @@
     loadItemFixture: loadItemFixture,
     getItems: getItems,
     getItemsByTask: getItemsByTask,
+    getScheduleDay: getScheduleDay,
+    getScheduleWeek: getScheduleWeek,
+    postCheck: postCheck,
+    postFreeDay: postFreeDay,
+    probeSeance: probeSeance,
+    postSeance: postSeance,
+    getFreeHours: getFreeHours,
+    getAgentChanges: getAgentChanges,
+    postDecision: postDecision,
     exportPlanId: exportPlanId,
     patchItem: patchItem,
     resolveProfile: resolveProfile,

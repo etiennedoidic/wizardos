@@ -1,0 +1,99 @@
+{
+  "start": "2026-12-07",
+  "days": [
+    {
+      "date": "2026-12-07",
+      "blocks": [
+        {
+          "start": "09:00",
+          "end": "12:00",
+          "title": "Shop closed",
+          "kind": "task",
+          "task_id": 24,
+          "steps": []
+        }
+      ]
+    },
+    {
+      "date": "2026-12-08",
+      "blocks": []
+    },
+    {
+      "date": "2026-12-09",
+      "blocks": [
+        {
+          "start": "08:00",
+          "end": "11:00",
+          "title": "Oil the tools",
+          "kind": "task",
+          "task_id": 45,
+          "steps": [
+            {"id": "oil-1", "title": "Wipe the planes", "minutes": 40, "done": false, "by": "human"}
+          ]
+        }
+      ]
+    },
+    {
+      "date": "2026-12-10",
+      "blocks": []
+    },
+    {
+      "date": "2026-12-11",
+      "blocks": [
+        {
+          "start": "07:00",
+          "end": "08:00",
+          "title": "Chores",
+          "kind": "task",
+          "task_id": 12,
+          "steps": [
+            {"id": "chore-sweep", "title": "Sweep the shop floor", "minutes": 20, "done": false, "by": "human"}
+          ]
+        },
+        {
+          "start": "08:00",
+          "end": "15:00",
+          "title": "Work",
+          "kind": "task",
+          "task_id": 1,
+          "steps": []
+        },
+        {
+          "start": "15:00",
+          "end": "17:00",
+          "title": "Palmwizard",
+          "kind": "task",
+          "task_id": 8,
+          "steps": []
+        },
+        {
+          "start": "17:00",
+          "end": "",
+          "title": "Workout",
+          "kind": "task",
+          "task_id": 11,
+          "steps": []
+        }
+      ]
+    },
+    {
+      "date": "2026-12-12",
+      "blocks": [
+        {
+          "start": "10:00",
+          "end": "12:00",
+          "title": "Read the joinery book",
+          "kind": "task",
+          "task_id": 2,
+          "steps": [
+            {"id": "read-1", "title": "One chapter", "minutes": 40, "done": true, "by": "human"}
+          ]
+        }
+      ]
+    },
+    {
+      "date": "2026-12-13",
+      "blocks": []
+    }
+  ]
+}

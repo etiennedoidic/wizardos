@@ -1,0 +1,778 @@
+/* Today and week schedule, empty-day tools, provenance, Blocked, and
+   the planning decision. Decision helpers copy core.home_view. Keep
+   them in step. The page writes only over HTTP. A missing route keeps
+   the fixture and the Sample data label. */
+(function (global) {
+  "use strict";
+
+  var freeDays = {};
+
+  function text(value) {
+    return value == null ? "" : String(value).trim();
+  }
+
+  function clockMinutes(value) {
+    var raw = text(value);
+    if (!raw) return null;
+    if (raw.indexOf("T") !== -1) raw = raw.split("T")[1];
+    var match = /^(\d{2}):(\d{2})/.exec(raw);
+    if (!match) return null;
+    var hour = Number(match[1]);
+    var minute = Number(match[2]);
+    if (hour > 23 || minute > 59) return null;
+    return hour * 60 + minute;
+  }
+
+  function formatHour(value, withSuffix) {
+    var minutes = clockMinutes(value);
+    if (minutes == null) return text(value);
+    var hour24 = Math.floor(minutes / 60);
+    var minute = minutes % 60;
+    var suffix = hour24 < 12 ? "am" : "pm";
+    var hour12 = hour24 % 12;
+    if (hour12 === 0) hour12 = 12;
+    var label = minute === 0 ? String(hour12) : hour12 + ":" + (minute < 10 ? "0" : "") + minute;
+    return withSuffix ? label + suffix : label;
+  }
+
+  function formatStrip(blocks) {
+    var parts = [];
+    (blocks || []).forEach(function (block, index) {
+      if (!block) return;
+      var title = text(block.title) || "Untitled";
+      var start = formatHour(block.start, index === 0);
+      if (!start) {
+        parts.push(title);
+        return;
+      }
+      if (index === 0) {
+        parts.push(title + " " + start);
+        return;
+      }
+      var end = text(block.end);
+      var span = end ? start + "–" + formatHour(end, false) : start + "–";
+      parts.push(title + " " + span);
+    });
+    return parts.join(" · ");
+  }
+
+  function provenanceMarker(record) {
+    if (!record) return null;
+    var values = {};
+    ["by", "source", "provenance"].forEach(function (key) {
+      var value = text(record[key]).toLowerCase();
+      if (value) values[value] = true;
+    });
+    if (values.llm_written) return { label: "✦ drafted", title: "Drafted by a model" };
+    if (values.llm_formatted) return { label: "✦ formatted", title: "Formatted by a model" };
+    return null;
+  }
+
+  function markerNode(record) {
+    var marker = provenanceMarker(record);
+    if (!marker) return null;
+    var span = document.createElement("span");
+    span.className = "provenance";
+    span.textContent = marker.label;
+    span.title = marker.title;
+    return span;
+  }
+
+  function depIds(item) {
+    if (!item || item.depends_on == null || typeof item.depends_on === "boolean") return [];
+    if (typeof item.depends_on !== "string" && typeof item.depends_on.length === "number") {
+      return item.depends_on.map(function (part) { return text(part); }).filter(Boolean);
+    }
+    return String(item.depends_on).split(",").map(function (part) { return part.trim(); }).filter(Boolean);
+  }
+
+  function isWait(item) {
+    if (!item) return false;
+    if (item.wait === true || item.waiting === true) return true;
+    if (text(item.kind).toLowerCase() === "wait") return true;
+    return text(item.type).toLowerCase() === "wait";
+  }
+
+  function waitingOn(item) {
+    if (!item) return "";
+    var value = text(item.wait_text);
+    if (!value && isWait(item)) value = text(item.notes);
+    if (!value) return "";
+    if (value.toLowerCase().indexOf("waiting on ") === 0) return value.charAt(0).toUpperCase() + value.slice(1);
+    return "Waiting on " + value;
+  }
+
+  function isBlocked(item, catalog) {
+    if (!item) return false;
+    if (isWait(item)) return true;
+    var deps = depIds(item);
+    if (!deps.length) return false;
+    var others = catalog || [];
+    for (var i = 0; i < deps.length; i += 1) {
+      var matches = [];
+      for (var j = 0; j < others.length; j += 1) {
+        var other = others[j];
+        if (other && other.task_id != null && String(other.task_id) === deps[i]) matches.push(other);
+      }
+      if (!matches.length) return true;
+      for (var k = 0; k < matches.length; k += 1) if (matches[k].done !== true) return true;
+    }
+    return false;
+  }
+
+  function blockedLabel(item, catalog) {
+    return isBlocked(item, catalog) ? "Blocked" : "";
+  }
+
+  function isPlanning(item) {
+    var kind = text(item && item.type).toLowerCase();
+    return kind === "planning" || kind === "plan";
+  }
+
+  function seanceAvailability(status) {
+    if (status === 405) return "ready";
+    if (typeof status === "number" && status >= 200 && status < 300) return "ready";
+    return "off";
+  }
+
+  function workloadHours(item) {
+    if (!item) return 0;
+    var weekly = item.h_per_week;
+    if (weekly == null || weekly === "") weekly = item.workload;
+    if (weekly == null || weekly === "") weekly = item.hours;
+    var number = Number(weekly);
+    if (!isFinite(number)) return 0;
+    if (text(item.workload_unit) === "day") return number * 7;
+    return number;
+  }
+
+  function fmtHours(value) {
+    if (Math.abs(value - Math.round(value)) < 1e-9) return String(Math.round(value));
+    return String(Math.round(value * 10) / 10);
+  }
+
+  function freeHoursLine(used, free) {
+    var over = used - free;
+    var base = fmtHours(used) + " of " + fmtHours(free) + " free hours";
+    if (over > 1e-9) return base + ", " + fmtHours(over) + " over";
+    if (over < -1e-9) return base + ", " + fmtHours(Math.abs(over)) + " under";
+    return base;
+  }
+
+  function freeHoursTotal(items, free) {
+    var used = 0;
+    (items || []).forEach(function (item) { used += workloadHours(item); });
+    return freeHoursLine(used, free);
+  }
+
+  function relatedTasks(item, items) {
+    if (!item) return [];
+    var own = String(item.id);
+    var ownTask = item.task_id == null ? "" : String(item.task_id);
+    var intake = text(item.intake_id);
+    var category = text(item.category).toLowerCase();
+    var deps = {};
+    depIds(item).forEach(function (id) { deps[id] = true; });
+    var found = [];
+    var seen = {};
+    (items || []).forEach(function (other) {
+      if (!other) return;
+      var ident = String(other.id);
+      if (ident === own || seen[ident]) return;
+      var otherTask = other.task_id == null ? "" : String(other.task_id);
+      var otherDeps = {};
+      depIds(other).forEach(function (id) { otherDeps[id] = true; });
+      var sameIntake = intake && text(other.intake_id) === intake && otherTask !== ownTask;
+      var sameCategory = category && text(other.category).toLowerCase() === category && otherTask !== ownTask;
+      var linked = (ownTask && otherDeps[ownTask]) || (otherTask && deps[otherTask]);
+      if (!sameIntake && !sameCategory && !linked) return;
+      seen[ident] = true;
+      found.push({
+        id: other.id,
+        task_id: other.task_id,
+        title: text(other.title) || "Untitled",
+        version: other.version || 1
+      });
+    });
+    return found;
+  }
+
+  function applyDecisionPatches(decision, selected) {
+    var note = text(decision);
+    if (!note) return [];
+    var patches = [];
+    (selected || []).forEach(function (item) {
+      if (!item || item.id == null) return;
+      var version = typeof item.version === "number" ? item.version : 1;
+      patches.push({ id: item.id, fields: { notes: "Decision: " + note, base_version: version } });
+    });
+    return patches;
+  }
+
+  function outstanding(items, day) {
+    var found = [];
+    (items || []).forEach(function (item) {
+      if (!item || item.done === true) return;
+      var start = text(item.start);
+      var end = text(item.end) || start;
+      if (start && end && start <= day && day <= end) return;
+      found.push(item);
+    });
+    return found;
+  }
+
+  function sampleLine(extra) {
+    var el = document.getElementById("sample");
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = extra ? global.HorlogiumLoad.SAMPLE_LABEL + ". " + extra : global.HorlogiumLoad.SAMPLE_LABEL;
+  }
+
+  function button(className, label, onClick) {
+    var node = document.createElement("button");
+    node.type = "button";
+    node.className = className;
+    node.textContent = label;
+    if (onClick) node.addEventListener("click", onClick);
+    return node;
+  }
+
+  function paintTools(root, state) {
+    root.replaceChildren();
+    root.appendChild(button("tool", "Bring outstanding tasks into view", function () {
+      state.showOutstanding = true;
+      paintTodos(state);
+    }));
+    root.appendChild(button("tool", "Plan this day", function () {
+      if (!global.HorlogiumPlan) return;
+      location.href = HorlogiumPlan.pageHref("review.html", state.date);
+    }));
+    var seance = button("tool", state.seance === "ready" ? "Start a planning Seance" : "AI is off", function () {
+      if (state.seance !== "ready") return;
+      global.HorlogiumLoad.postSeance(state.date).then(function (result) {
+        if (seanceAvailability(result.status) !== "ready") {
+          state.seance = "off";
+          paintTools(root, state);
+          return;
+        }
+        var status = document.getElementById("status");
+        if (status) status.textContent = "Seance started.";
+      });
+    });
+    if (state.seance !== "ready") seance.disabled = true;
+    root.appendChild(seance);
+    root.appendChild(button("tool", "Free day", function () {
+      global.HorlogiumLoad.postFreeDay(state.date).then(function (result) {
+        freeDays[state.date] = true;
+        state.free = true;
+        state.blocks = [];
+        if (!result || result.state !== "ok") sampleLine("This choice is not saved.");
+        paintDay(state);
+      });
+    }));
+  }
+
+  function paintBlock(block, state) {
+    var row = document.createElement("article");
+    row.className = "block";
+    if (block.task_id != null) row.classList.add("is-task");
+    var when = document.createElement("p");
+    when.className = "block-when";
+    var start = formatHour(block.start, true);
+    var end = text(block.end);
+    when.textContent = end ? start + "–" + formatHour(end, true) : start + "–";
+    var title = document.createElement("h3");
+    title.textContent = block.title;
+    var mark = markerNode(block);
+    if (mark) title.appendChild(mark);
+    row.appendChild(when);
+    row.appendChild(title);
+    if (block.task_id != null) {
+      var open = button("open-steps", "Steps", function () {
+        state.openTask = block;
+        paintSteps(state);
+      });
+      open.setAttribute("aria-label", "Steps for " + block.title);
+      row.appendChild(open);
+    }
+    return row;
+  }
+
+  function paintTimeline(state) {
+    var strip = document.getElementById(state.stripId || "strip");
+    var timeline = document.getElementById(state.timelineId || "timeline");
+    if (strip) strip.textContent = state.free ? "Free day" : formatStrip(state.blocks);
+    if (!timeline) return;
+    timeline.replaceChildren();
+    if (state.free) {
+      var calm = document.createElement("p");
+      calm.className = "free-day";
+      calm.textContent = "This day is free.";
+      timeline.appendChild(calm);
+      return;
+    }
+    if (!state.blocks.length) {
+      var empty = document.createElement("p");
+      empty.className = "empty-day";
+      empty.textContent = "Nothing on the calendar.";
+      timeline.appendChild(empty);
+      return;
+    }
+    state.blocks.forEach(function (block) {
+      timeline.appendChild(paintBlock(block, state));
+    });
+  }
+
+  function paintSteps(state) {
+    var root = document.getElementById("steps");
+    if (!root) return;
+    var block = state.openTask;
+    if (!block) {
+      root.hidden = true;
+      root.replaceChildren();
+      return;
+    }
+    root.hidden = false;
+    root.replaceChildren();
+    var heading = document.createElement("h2");
+    heading.textContent = block.title;
+    root.appendChild(heading);
+    var list = document.createElement("ol");
+    list.className = "step-list";
+    (block.steps || []).forEach(function (step) {
+      var li = document.createElement("li");
+      var check = button("step", step.title, function () {
+        var next = !step.done;
+        var plan = global.HorlogiumPlan ? HorlogiumPlan.planId() : "kit-2026";
+        global.HorlogiumLoad.postCheck({
+          op: "check",
+          plan: plan,
+          row_id: String(step.id),
+          date: state.date,
+          done: next
+        }).then(function (result) {
+          if (!result || result.state !== "ok") {
+            step.done = next;
+            sampleLine("Checks on this page are not saved.");
+          } else {
+            step.done = next;
+          }
+          paintSteps(state);
+        });
+      });
+      if (step.done) check.classList.add("is-done");
+      check.setAttribute("aria-pressed", step.done ? "true" : "false");
+      var mark = markerNode(step);
+      if (mark) check.appendChild(mark);
+      if (step.done) {
+        var tag = document.createElement("span");
+        tag.className = "done-tag";
+        tag.textContent = "Done";
+        check.appendChild(tag);
+      }
+      li.appendChild(check);
+      list.appendChild(li);
+    });
+    if (!(block.steps || []).length) {
+      var none = document.createElement("p");
+      none.textContent = "No steps on this block.";
+      root.appendChild(none);
+    }
+    root.appendChild(list);
+    root.appendChild(button("close-steps", "Close", function () {
+      state.openTask = null;
+      paintSteps(state);
+    }));
+  }
+
+  function paintTodos(state) {
+    var root = document.getElementById("todos");
+    if (!root) return;
+    root.replaceChildren();
+    var heading = document.createElement("h2");
+    heading.textContent = "To do";
+    root.appendChild(heading);
+    var items = state.items || [];
+    if (state.showOutstanding) {
+      var list = document.createElement("ul");
+      outstanding(items, state.date).forEach(function (item) {
+        var li = document.createElement("li");
+        li.appendChild(document.createTextNode(item.title || "Untitled"));
+        var blocked = blockedLabel(item, items);
+        if (blocked) {
+          var flag = document.createElement("span");
+          flag.className = "blocked";
+          flag.textContent = blocked;
+          li.appendChild(flag);
+        }
+        var waiting = waitingOn(item);
+        if (waiting) {
+          var line = document.createElement("p");
+          line.className = "waiting";
+          line.textContent = waiting;
+          li.appendChild(line);
+        }
+        li.appendChild(button("move-today", "Move to today", function () {
+          if (!global.HorlogiumPlan || !state.session) return;
+          HorlogiumPlan.commit(state.session, [{
+            id: item.id,
+            fields: { start: state.date, end: state.date },
+            before: { start: item.start, end: item.end }
+          }]).then(function (next) {
+            state.session = next;
+            state.items = next.items;
+            if (next.sample) sampleLine("Edits on this page are not saved.");
+            paintTodos(state);
+          });
+        }));
+        list.appendChild(li);
+      });
+      root.appendChild(list);
+      return;
+    }
+    var dayItems = items.filter(function (item) {
+      return item.start && item.end && item.start <= state.date && item.end >= state.date;
+    });
+    var list = document.createElement("ul");
+    dayItems.forEach(function (item) {
+      var li = document.createElement("li");
+      li.textContent = item.title || "Untitled";
+      if (isBlocked(item, items)) {
+        var flag = document.createElement("span");
+        flag.className = "blocked";
+        flag.textContent = "Blocked";
+        li.appendChild(flag);
+      }
+      var waiting = waitingOn(item);
+      if (waiting) {
+        var line = document.createElement("p");
+        line.className = "waiting";
+        line.textContent = waiting;
+        li.appendChild(line);
+      }
+      var mark = markerNode(item);
+      if (mark) li.appendChild(mark);
+      list.appendChild(li);
+    });
+    root.appendChild(list);
+  }
+
+  function paintAgent(state) {
+    var root = document.getElementById("agent-changes");
+    if (!root) return;
+    var changes = (state.changes || []).filter(function (row) { return text(row.by).toLowerCase() === "agent"; });
+    if (!changes.length) {
+      root.hidden = true;
+      root.replaceChildren();
+      return;
+    }
+    root.hidden = false;
+    root.replaceChildren();
+    var heading = document.createElement("h2");
+    heading.textContent = "Changes by agent";
+    root.appendChild(heading);
+    var list = document.createElement("ul");
+    changes.forEach(function (change) {
+      var li = document.createElement("li");
+      li.appendChild(document.createTextNode((change.title || "Untitled") + (change.summary ? " — " + change.summary : "")));
+      li.appendChild(button("undo-agent", "Undo", function () {
+        var undo = change.undo || {};
+        var fields = {};
+        Object.keys(undo).forEach(function (key) { fields[key] = undo[key]; });
+        if (fields.base_version == null) fields.base_version = 1;
+        global.HorlogiumLoad.patchItem(change.id, fields).then(function (result) {
+          if (!result || result.status < 200 || result.status >= 300) sampleLine("Edits on this page are not saved.");
+          change.by = "human";
+          paintAgent(state);
+        });
+      }));
+      list.appendChild(li);
+    });
+    root.appendChild(list);
+  }
+
+  function paintDay(state) {
+    var tools = document.getElementById("day-tools");
+    if (state.free) {
+      if (tools) tools.replaceChildren();
+    } else if (tools && !state.blocks.length) {
+      paintTools(tools, state);
+    } else if (tools) {
+      tools.replaceChildren();
+    }
+    paintTimeline(state);
+    paintSteps(state);
+    paintTodos(state);
+    paintAgent(state);
+    var status = document.getElementById("status");
+    if (status) {
+      status.classList.remove("is-error");
+      status.textContent = state.free ? "Free day." : (state.blocks.length ? formatStrip(state.blocks) : "Nothing on this day.");
+    }
+    if (global.HorlogiumPlan && state.date) {
+      var when = document.getElementById("when");
+      if (when) when.textContent = HorlogiumPlan.formatDay(HorlogiumPlan.parseIso(state.date));
+      var dayHref = HorlogiumPlan.pageHref.bind(HorlogiumPlan);
+      var year = document.getElementById("year-link");
+      var week = document.getElementById("week-link");
+      var review = document.getElementById("review-link");
+      if (year) year.href = dayHref("year.html", state.date);
+      if (week) week.href = dayHref("week.html", state.date);
+      if (review) review.href = dayHref("review.html", state.date);
+    }
+  }
+
+  function mountDay() {
+    var date = global.HorlogiumPlan ? HorlogiumPlan.iso(HorlogiumPlan.selectedDate()) : "";
+    var state = {
+      date: date,
+      blocks: [],
+      items: [],
+      changes: [],
+      seance: "off",
+      free: !!freeDays[date],
+      showOutstanding: false,
+      openTask: null,
+      sample: false
+    };
+    var lanes = document.getElementById("lanes");
+    var list = document.getElementById("list");
+    if (lanes) lanes.hidden = true;
+    if (list) list.hidden = true;
+    global.HorlogiumLoad.probeSeance().then(function (status) {
+      state.seance = seanceAvailability(status);
+      if (!state.blocks.length && !state.free) paintTools(document.getElementById("day-tools"), state);
+    });
+    global.HorlogiumLoad.getScheduleDay(date).then(function (result) {
+      var body = result.body || { blocks: [] };
+      state.blocks = body.blocks || [];
+      state.sample = !!result.sample;
+      if (result.sample) sampleLine("Checks on this page are not saved.");
+      paintDay(state);
+    });
+    if (global.HorlogiumPlan) {
+      var from = HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(date), -7));
+      var to = HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(date), 90));
+      HorlogiumPlan.loadRange(HorlogiumPlan.planId(), from, to).then(function (session) {
+        state.session = session;
+        state.items = session.allItems || session.items || [];
+        paintTodos(state);
+      });
+    }
+    global.HorlogiumLoad.getAgentChanges().then(function (result) {
+      state.changes = result.changes || [];
+      paintAgent(state);
+    });
+    global.HorlogiumHome._dayState = state;
+  }
+
+  function paintWeek(state) {
+    var root = document.getElementById("week-schedule");
+    if (!root) return;
+    root.replaceChildren();
+    var lanes = document.getElementById("lanes");
+    if (lanes) lanes.hidden = true;
+    (state.days || []).forEach(function (day) {
+      var section = document.createElement("section");
+      section.className = "week-day";
+      var heading = document.createElement("h2");
+      heading.textContent = day.date;
+      section.appendChild(heading);
+      if (freeDays[day.date]) {
+        var calm = document.createElement("p");
+        calm.className = "free-day";
+        calm.textContent = "This day is free.";
+        section.appendChild(calm);
+      } else if (!(day.blocks || []).length) {
+        var empty = document.createElement("p");
+        empty.className = "empty-day";
+        empty.textContent = "Nothing on the calendar.";
+        section.appendChild(empty);
+        var tools = document.createElement("div");
+        tools.className = "day-tools";
+        tools.appendChild(button("tool", "Bring outstanding tasks into view", function () {
+          location.href = HorlogiumPlan.pageHref("today.html", day.date);
+        }));
+        tools.appendChild(button("tool", "Plan this day", function () {
+          location.href = HorlogiumPlan.pageHref("review.html", day.date);
+        }));
+        var seance = button("tool", state.seance === "ready" ? "Start a planning Seance" : "AI is off");
+        if (state.seance !== "ready") seance.disabled = true;
+        tools.appendChild(seance);
+        tools.appendChild(button("tool", "Free day", function () {
+          global.HorlogiumLoad.postFreeDay(day.date).then(function (result) {
+            freeDays[day.date] = true;
+            if (!result || result.state !== "ok") sampleLine("This choice is not saved.");
+            paintWeek(state);
+          });
+        }));
+        section.appendChild(tools);
+      } else {
+        var strip = document.createElement("p");
+        strip.className = "strip";
+        strip.textContent = formatStrip(day.blocks);
+        section.appendChild(strip);
+        var list = document.createElement("div");
+        list.className = "timeline";
+        day.blocks.forEach(function (block) {
+          var row = document.createElement("p");
+          row.className = "block";
+          row.textContent = block.title + " " + (text(block.end) ? formatHour(block.start, true) + "–" + formatHour(block.end, true) : formatHour(block.start, true) + "–");
+          list.appendChild(row);
+        });
+        section.appendChild(list);
+      }
+      root.appendChild(section);
+    });
+  }
+
+  function mountWeek() {
+    var day = global.HorlogiumPlan ? HorlogiumPlan.selectedDate() : new Date();
+    var bounds = global.HorlogiumPlan ? HorlogiumPlan.weekBounds(day) : { start: day };
+    var start = global.HorlogiumPlan ? HorlogiumPlan.iso(bounds.start) : "";
+    var state = { days: [], seance: "off" };
+    global.HorlogiumLoad.probeSeance().then(function (status) {
+      state.seance = seanceAvailability(status);
+      paintWeek(state);
+    });
+    global.HorlogiumLoad.getScheduleWeek(start).then(function (result) {
+      var body = result.body || {};
+      var byDate = {};
+      (body.days || []).forEach(function (row) { if (row && row.date) byDate[row.date] = row.blocks || []; });
+      var days = [];
+      if (global.HorlogiumPlan && start) {
+        HorlogiumPlan.eachIso(start, HorlogiumPlan.iso(HorlogiumPlan.addDays(HorlogiumPlan.parseIso(start), 6))).forEach(function (iso) {
+          days.push({ date: iso, blocks: byDate[iso] || [] });
+        });
+      } else {
+        days = body.days || [];
+      }
+      state.days = days;
+      if (result.sample) sampleLine("");
+      paintWeek(state);
+    });
+  }
+
+  function askDecision(item, items) {
+    if (!isPlanning(item)) return;
+    var root = document.getElementById("decide");
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "decide";
+      root.className = "window";
+      document.body.appendChild(root);
+    }
+    root.hidden = false;
+    root.replaceChildren();
+    var bar = document.createElement("div");
+    bar.className = "window-title";
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "close-box";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", function () { root.hidden = true; });
+    var title = document.createElement("span");
+    title.className = "title-knockout";
+    title.textContent = "What did you decide?";
+    bar.appendChild(close);
+    bar.appendChild(title);
+    root.appendChild(bar);
+    var body = document.createElement("div");
+    body.className = "window-body";
+    var label = document.createElement("label");
+    label.textContent = "What did you decide?";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "decision-input";
+    label.appendChild(input);
+    body.appendChild(label);
+    var save = button("save-decision", "Save", function () {
+      var decision = text(input.value);
+      if (!decision) return;
+      var taskId = item.task_id != null ? item.task_id : item.id;
+      global.HorlogiumLoad.postDecision(taskId, decision).then(function (result) {
+        if (!result || result.state !== "ok") {
+          global.HorlogiumLoad.patchItem(item.id, {
+            notes: decision,
+            base_version: item.version || 1
+          }).then(function (patched) {
+            if (!patched || patched.status < 200 || patched.status >= 300) sampleLine("Edits on this page are not saved.");
+          });
+        }
+        offerRelated(body, item, items || [], decision);
+      });
+    });
+    body.appendChild(save);
+    root.appendChild(body);
+    input.focus();
+  }
+
+  function offerRelated(body, item, items, decision) {
+    var related = relatedTasks(item, items);
+    var box = document.createElement("fieldset");
+    box.className = "related";
+    var legend = document.createElement("legend");
+    legend.textContent = "Update related tasks?";
+    box.appendChild(legend);
+    if (!related.length) {
+      var none = document.createElement("p");
+      none.textContent = "No related tasks.";
+      box.appendChild(none);
+    }
+    related.forEach(function (row) {
+      var line = document.createElement("label");
+      var check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = String(row.id);
+      check.dataset.id = String(row.id);
+      line.appendChild(check);
+      line.appendChild(document.createTextNode(" " + row.title));
+      box.appendChild(line);
+    });
+    var apply = button("apply-decision", "Apply", function () {
+      var selected = [];
+      box.querySelectorAll("input[type=checkbox]").forEach(function (check) {
+        if (!check.checked) return;
+        for (var i = 0; i < related.length; i += 1) {
+          if (String(related[i].id) === check.dataset.id) selected.push(related[i]);
+        }
+      });
+      var patches = applyDecisionPatches(decision, selected);
+      var chain = Promise.resolve();
+      patches.forEach(function (patch) {
+        chain = chain.then(function () { return global.HorlogiumLoad.patchItem(patch.id, patch.fields); });
+      });
+      chain.then(function () {
+        var root = document.getElementById("decide");
+        if (root) root.hidden = true;
+      });
+    });
+    var skip = button("skip-decision", "Skip", function () {
+      var root = document.getElementById("decide");
+      if (root) root.hidden = true;
+    });
+    box.appendChild(apply);
+    box.appendChild(skip);
+    body.appendChild(box);
+  }
+
+  global.HorlogiumHome = {
+    formatHour: formatHour,
+    formatStrip: formatStrip,
+    provenanceMarker: provenanceMarker,
+    isBlocked: isBlocked,
+    blockedLabel: blockedLabel,
+    waitingOn: waitingOn,
+    isPlanning: isPlanning,
+    seanceAvailability: seanceAvailability,
+    workloadHours: workloadHours,
+    freeHoursLine: freeHoursLine,
+    freeHoursTotal: freeHoursTotal,
+    relatedTasks: relatedTasks,
+    applyDecisionPatches: applyDecisionPatches,
+    outstanding: outstanding,
+    mountDay: mountDay,
+    mountWeek: mountWeek,
+    askDecision: askDecision
+  };
+})(window);

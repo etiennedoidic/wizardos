@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Horlogium</title>
+  <script>
+    /* The shell (shell/ on cremeux/shell-css) is not on this branch.
+       This page is Horlogium's home: it opens Today and keeps the query. */
+    var search = location.search || "";
+    location.replace("today.html" + search);
+  </script>
+</head>
+<body>
+  <p><a href="today.html">Today</a></p>
+</body>
+</html>
