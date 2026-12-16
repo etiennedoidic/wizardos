@@ -1,0 +1,30 @@
+{
+  "id": "year-2026",
+  "start": "2026-01-01",
+  "categories": [
+    {
+      "name": "Health",
+      "rank": 1,
+      "goals": [
+        {
+          "name": "Run a 10k",
+          "tasks": [
+            {"title": "Long run", "minutes": 90, "cost": 4000}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Home",
+      "rank": 2,
+      "goals": [
+        {
+          "name": "Fix the roof",
+          "tasks": [
+            {"title": "Call a roofer"}
+          ]
+        }
+      ]
+    }
+  ]
+}
