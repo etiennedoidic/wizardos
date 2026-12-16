@@ -213,8 +213,13 @@
   function toggleDone(id) {
     var item = itemById(id);
     if (!item) return;
+    var markingDone = !item.done;
     api.commit([{ id: id, fields: { done: !item.done }, before: { done: item.done } }], false).then(function () {
       live(item.done ? "Marked " + item.title + " not done." : "Marked " + item.title + " done.");
+      var kind = String(item.type || "").trim().toLowerCase();
+      if (markingDone && (kind === "planning" || kind === "plan") && window.HorlogiumHome) {
+        HorlogiumHome.askDecision(item, api.items ? api.items() : []);
+      }
     }, function (err) {
       live(err && err.message ? err.message : "The change was not saved.");
     });

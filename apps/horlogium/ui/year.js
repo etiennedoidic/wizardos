@@ -1203,6 +1203,8 @@
       link.href = HorlogiumPlan.pageHref("today.html", date);
       var week = document.getElementById("week-link");
       if (week) week.href = HorlogiumPlan.pageHref("week.html", date);
+      var review = document.getElementById("review-link");
+      if (review) review.href = HorlogiumPlan.pageHref("review.html", date);
       return;
     }
     if (params.get("plan")) kept.set("plan", params.get("plan"));

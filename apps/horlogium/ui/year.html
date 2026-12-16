@@ -30,14 +30,22 @@
   </script>
   <link rel="stylesheet" href="year.css">
   <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="skin-system6.css">
   <script src="config.js" defer></script>
   <script src="load.js" defer></script>
   <script src="plan.js" defer></script>
   <script src="edit.js" defer></script>
   <script src="board.js" defer></script>
+  <script src="home.js" defer></script>
 </head>
 <body>
-  <main class="sheet">
+  <header class="menubar">
+    <span class="menu-mark" aria-hidden="true"></span>
+    <b>Horlogium</b>
+    <span>File</span>
+    <span>View</span>
+  </header>
+  <main class="sheet window">
     <header class="mast">
       <div class="mast-top">
         <div>
@@ -53,6 +61,7 @@
         <div class="tools">
           <a id="today-link" href="today.html">Day</a>
           <a id="week-link" href="week.html">Week</a>
+          <a id="review-link" href="review.html">Review</a>
           <button type="button" id="undo" disabled>Undo</button>
           <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
           <button type="button" id="print-sheet">Print</button>
