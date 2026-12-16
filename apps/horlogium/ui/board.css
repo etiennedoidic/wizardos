@@ -1,0 +1,485 @@
+/* Black on white. Type is a tag plus a border. No shadows, no gray fills. */
+
+.tag,
+.meta,
+.lane-counts,
+.count,
+.move-dialog,
+.note,
+.flag,
+.done-tag {
+  font-family: ui-monospace, "Liberation Mono", "Courier New", monospace;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0.05rem 0.28rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.4;
+  background: #fff;
+  color: #000;
+  vertical-align: middle;
+}
+
+.kind-task { border: 1px solid #000; }
+.kind-sprint { border: 3px solid #000; }
+.kind-plan { border: 3px double #000; }
+.kind-repeat { border: 1px dashed #000; }
+.kind-wait { border: 1px dotted #000; }
+
+.type-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  list-style: none;
+  margin: 0.6rem 0;
+  padding: 0.4rem 0 0;
+  border-top: 1px solid #000;
+}
+
+.type-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #000;
+  background: #fff;
+}
+
+.count,
+.lane-counts {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+}
+
+.board,
+.stack {
+  margin-top: 0.75rem;
+  color: #000;
+  background: #fff;
+}
+
+.cols,
+.lane {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  border-bottom: 1px solid #000;
+  background: #fff;
+}
+
+.cols {
+  grid-template-columns: 9.5rem repeat(var(--days, 7), minmax(0, 1fr));
+  border-top: 1px solid #000;
+}
+
+.colhead,
+.cell,
+.lane-label {
+  background: #fff;
+  color: #000;
+  border-left: 1px solid #000;
+  padding: 0.35rem;
+  min-width: 0;
+}
+
+.lane-label {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  border-left: 0;
+}
+
+.lane-counts {
+  display: block;
+  margin-top: 0.2rem;
+  font-weight: 400;
+}
+
+.lane-days {
+  display: grid;
+  grid-template-columns: repeat(var(--days, 7), minmax(0, 1fr));
+}
+
+.colhead {
+  font-weight: 700;
+  min-height: 2.5rem;
+}
+
+.colhead.is-selected,
+.cell.is-selected {
+  outline: 3px solid #000;
+  outline-offset: -3px;
+}
+
+.done-tag[hidden],
+.sample[hidden],
+.live:empty {
+  display: none !important;
+}
+
+.picked,
+.flag,
+.done-tag {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0 0.25rem;
+  border: 1px solid #000;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #fff;
+  color: #000;
+}
+
+.note {
+  margin: 0.3rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: #000;
+  background: #fff;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 0.35rem;
+  margin: 0.3rem 0;
+  padding: 0.3rem;
+  background: #fff;
+  color: #000;
+}
+
+.item.is-carrying {
+  outline: 2px dashed #000;
+  pointer-events: none;
+}
+
+.item.is-slot {
+  border-top: 4px solid #000;
+}
+
+.bar .grip,
+.bar .move {
+  min-width: 0;
+  min-height: 1rem;
+  padding: 0 0.15rem;
+  font-size: 0.68rem;
+}
+
+.bar.is-done .bar-title,
+.mark.is-done {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: #000;
+}
+
+.grip {
+  touch-action: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  font: inherit;
+  font-size: 1.35rem;
+  line-height: 1;
+  background: #fff;
+  color: #000;
+  border: 1px solid #000;
+  cursor: grab;
+}
+
+.item-main {
+  min-width: 0;
+}
+
+.item-title {
+  font-weight: 700;
+  margin-left: 0.3rem;
+}
+
+.item.is-done .item-title {
+  text-decoration: line-through;
+  text-decoration-color: #000;
+  text-decoration-thickness: 2px;
+}
+
+.meta {
+  margin: 0.2rem 0 0;
+  font-size: 0.75rem;
+  color: #000;
+}
+
+.item-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.item-actions button,
+.move-dialog button,
+.pager button,
+.tools button,
+.tools a {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  padding: 0.35rem 0.6rem;
+  font: inherit;
+  font-weight: 700;
+  color: #000;
+  background: #fff;
+  border: 1px solid #000;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.tick {
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2px solid #000;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  background: #fff;
+  color: #000;
+}
+
+.hint,
+.live {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  color: #000;
+}
+
+.pager {
+  display: none;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.6rem;
+}
+
+.stack {
+  display: none;
+}
+
+.stack .month {
+  margin-top: 1rem;
+  border-top: 1px solid #000;
+}
+
+.stack h2,
+.stack h3 {
+  font-size: 1.05rem;
+  margin: 0.5rem 0 0.25rem;
+}
+
+.stack-lane {
+  margin: 0.4rem 0 0.8rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid #000;
+}
+
+.stack .item {
+  border-top: 0;
+}
+
+.move-dialog {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  top: 6vh;
+  transform: translateX(-50%);
+  width: min(36rem, calc(100% - 1.5rem));
+  max-height: 88vh;
+  overflow: auto;
+  padding: 1rem;
+  background: #fff;
+  color: #000;
+  border: 2px solid #000;
+}
+
+.move-dialog[hidden] {
+  display: none !important;
+}
+
+.move-dialog h2 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.move-modes,
+.move-nav,
+.move-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.7rem;
+  align-items: center;
+}
+
+.move-grid.is-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(2.75rem, 1fr));
+}
+
+.move-grid .dow,
+.move-grid .blank {
+  text-align: center;
+  font-size: 0.75rem;
+}
+
+.move-grid.is-weeks {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.move-grid.is-weeks button {
+  text-align: left;
+}
+
+.move-dialog button[aria-pressed="true"],
+.tools button[aria-pressed="true"] {
+  background: #000;
+  color: #fff;
+}
+
+.empty {
+  margin: 0.6rem 0;
+}
+
+html[data-profile="eink"],
+html[data-profile="eink"] body {
+  background: #fff;
+  overflow: hidden;
+  height: 100%;
+  scroll-behavior: auto;
+}
+
+html[data-profile="eink"] * {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+  box-shadow: none !important;
+}
+
+html[data-profile="eink"] .sheet {
+  width: auto;
+  max-width: none;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  overflow: hidden;
+  box-shadow: none;
+  background: #fff;
+}
+
+html[data-profile="eink"] .pager {
+  display: flex;
+}
+
+html[data-layout="mobile"] .year,
+html[data-layout="mobile"] .week-on-year {
+  display: none;
+}
+
+html[data-layout="mobile"] .stack {
+  display: block;
+}
+
+html[data-layout="mobile"] .cols,
+html[data-layout="mobile"] .lane,
+html[data-layout="mobile"] .lane-days {
+  display: block;
+}
+
+html[data-layout="mobile"] .colhead,
+html[data-layout="mobile"] .cell,
+html[data-layout="mobile"] .lane-label {
+  border-left: 0;
+  border-top: 1px solid #000;
+}
+
+html[data-profile="phone"] .grip,
+html[data-profile="phone"] .item-actions button,
+html[data-profile="phone"] .tools a,
+html[data-profile="phone"] .tools button {
+  min-height: 2.75rem;
+}
+
+.week-sheet {
+  width: min(96rem, calc(100% - 1.25rem));
+}
+
+@media print {
+  .board,
+  .stack,
+  .pager,
+  .hint,
+  .live,
+  .item .grip,
+  .bar .grip,
+  .bar .move,
+  .bar .done-tag,
+  .item-actions,
+  .bar-tools,
+  .move-dialog {
+    display: none !important;
+  }
+
+  /* Print is the year grid, including when the screen layout is mobile. */
+  html[data-layout="print"] .year,
+  html[data-layout="mobile"] .year,
+  .year {
+    display: flex !important;
+  }
+
+  html[data-profile="eink"],
+  html[data-profile="eink"] body,
+  html[data-profile="eink"] .sheet,
+  html[data-layout="print"] .sheet {
+    overflow: hidden !important;
+    height: 188mm !important;
+    max-height: 188mm !important;
+    width: 262mm !important;
+  }
+}
+
+.cell.run-session,
+.day.run-session {
+  box-shadow: none;
+  border-bottom: 3px double #000;
+}
+
+.cell.run-wait,
+.day.run-wait {
+  box-shadow: none;
+  border-bottom: 3px dotted #000;
+}
+
+.cell.run-start,
+.day.run-start {
+  border-left: 3px solid #000;
+}
+
+.cell.run-end,
+.day.run-end {
+  border-right: 3px solid #000;
+}
+
+.run-label,
+.starts-after,
+.starts-after a,
+.item-note {
+  margin: 0.2rem 0 0;
+  font-family: ui-monospace, "Liberation Mono", "Courier New", monospace;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: #000;
+}
+
+.item-note {
+  border-top: 1px solid #000;
+  padding-top: 0.15rem;
+}

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Horlogium week</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var profile = params.get("profile");
+      if (profile !== "phone" && profile !== "eink") profile = "";
+      if (!profile && params.get("mode") === "eink") profile = "eink";
+      var persist = profile !== "";
+      if (!profile) {
+        try { profile = localStorage.getItem("wos.profile") || ""; } catch (err) { profile = ""; }
+      }
+      if (profile === "phone" || profile === "eink") {
+        document.documentElement.setAttribute("data-profile", profile);
+        if (persist) {
+          try { localStorage.setItem("wos.profile", profile); } catch (err) { /* private window */ }
+        }
+      }
+      var layout = params.get("layout");
+      if (layout !== "print" && layout !== "desktop" && layout !== "mobile") {
+        layout = window.matchMedia("(max-width: 800px)").matches ? "mobile" : "desktop";
+      }
+      document.documentElement.setAttribute("data-layout", layout);
+    })();
+  </script>
+  <link rel="stylesheet" href="today.css">
+  <link rel="stylesheet" href="board.css">
+  <script src="config.js" defer></script>
+  <script src="load.js" defer></script>
+  <script src="plan.js" defer></script>
+  <script src="edit.js" defer></script>
+  <script src="board.js" defer></script>
+</head>
+<body>
+  <main class="sheet week-sheet">
+    <header class="mast">
+      <p class="kicker">Horlogium</p>
+      <h1>Week</h1>
+      <p id="when" class="when"></p>
+      <p id="range" class="range"></p>
+      <p id="sample" class="sample" hidden>Sample data</p>
+      <p id="live" class="live" role="status" aria-live="polite"></p>
+      <p id="hint" class="hint">Space or Enter picks up the grip. Arrow keys move. Enter drops. Escape cancels.</p>
+      <nav class="tools" aria-label="Horlogium">
+        <a id="day-link" href="today.html">Day</a>
+        <a id="week-link" href="week.html">Week</a>
+        <a id="year-link" href="year.html">Year</a>
+        <button type="button" id="prev-week">Previous week</button>
+        <button type="button" id="next-week">Next week</button>
+        <button type="button" id="undo" disabled>Undo</button>
+        <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
+      </nav>
+      <nav class="pager" aria-label="Pages">
+        <button type="button" id="page-prev">Previous page</button>
+        <span id="page-label">Page 1</span>
+        <button type="button" id="page-next">Next page</button>
+      </nav>
+      <ul id="legend" class="type-legend"></ul>
+    </header>
+    <div id="lanes" class="board"></div>
+  </main>
+  <noscript>
+    <p class="noscript">Horlogium needs JavaScript to draw the week.</p>
+  </noscript>
+  <script src="week.js" defer></script>
+</body>
+</html>

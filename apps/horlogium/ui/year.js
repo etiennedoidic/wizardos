@@ -90,6 +90,11 @@
     return addDays(date, -sinceMonday);
   }
 
+  function categoryRankOf(name) {
+    if (window.HorlogiumPlan) return HorlogiumPlan.categoryRank(name);
+    return 100;
+  }
+
   function iso(date) {
     var m = String(date.getMonth() + 1);
     var d = String(date.getDate());
@@ -178,11 +183,17 @@
       hours: row.hours,
       est_source: row.est_source || "",
       goal: row.goal || "",
-      depends_on: row.depends_on == null ? "" : String(row.depends_on),
+      depends_on: dependsIds(row.depends_on),
+      refs: row.refs || [],
       cost: row.cost != null ? row.cost : "",
       source_note: row.source_note || "",
       notes: row.notes || "",
-      reason: row.reason || ""
+      reason: row.reason || "",
+      server_id: row.server_id || "",
+      done: row.done === true,
+      rank: row.rank,
+      goal_rank: row.goal_rank,
+      category_rank: row.category_rank
     };
   }
 
@@ -229,6 +240,10 @@
         if (!hit) return row;
         if (hit.notes) row.notes = hit.notes;
         if (hit.hours != null && row.hours == null) row.hours = hit.hours;
+        if (hit.category_rank != null) row.category_rank = hit.category_rank;
+        if (hit.goal_rank != null) row.goal_rank = hit.goal_rank;
+        if (hit.refs != null) row.refs = hit.refs;
+        if (hit.depends_on != null && hit.depends_on !== "") row.depends_on = hit.depends_on;
         return row;
       });
     } else {
@@ -421,11 +436,17 @@
         hours: row.hours,
         est_source: row.est_source == null ? "" : String(row.est_source),
         goal: row.goal == null ? "" : String(row.goal),
-        depends_on: row.depends_on == null ? "" : String(row.depends_on),
+        depends_on: dependsIds(row.depends_on),
+        refs: row.refs || [],
         cost: row.cost,
         source_note: row.source_note == null ? "" : String(row.source_note),
         notes: row.notes == null ? "" : String(row.notes),
         reason: "",
+        serverId: row.server_id ? String(row.server_id) : ((id || "row") + "@" + iso(entry.start)),
+        done: row.done === true,
+        rank: row.rank == null || row.rank === "" ? 0 : Number(row.rank),
+        goal_rank: row.goal_rank == null || row.goal_rank === "" ? categoryRankOf(row.category) : Number(row.goal_rank),
+        category_rank: row.category_rank == null || row.category_rank === "" ? categoryRankOf(row.category) : Number(row.category_rank),
         hatch: style.hatch,
         swatch: style.swatch,
         ink: style.ink,
@@ -549,6 +570,7 @@
       empty.textContent = "Nothing scheduled on this plan.";
       yearEl.appendChild(empty);
       renderAside(model);
+      paintBoard(model);
       return;
     }
     rangeEl.textContent = formatSpan(model.start, model.last);
@@ -562,18 +584,11 @@
     statusEl.textContent = model.warnings.length ? counts + " · " + model.warnings.join(" ") : counts;
     statusEl.classList.toggle("is-error", false);
 
-    legendEl.replaceChildren();
-    model.legend.forEach(function (cat) {
-      var li = document.createElement("li");
-      var swatch = document.createElement("span");
-      swatch.className = "swatch hatch-" + cat.hatch;
-      swatch.style.setProperty("--swatch", cat.swatch);
-      swatch.style.setProperty("--ink", cat.ink);
-      swatch.setAttribute("aria-hidden", "true");
-      li.appendChild(swatch);
-      li.appendChild(document.createTextNode(cat.name));
-      legendEl.appendChild(li);
-    });
+    if (legendEl && window.HorlogiumBoard) {
+      HorlogiumBoard.renderLegend(legendEl, boardItems(model));
+    } else if (legendEl) {
+      legendEl.replaceChildren();
+    }
 
     var dow = document.createElement("div");
     dow.className = "dow";
@@ -612,6 +627,7 @@
         day.setAttribute("data-year-boundary", String(cell.date.getFullYear()));
       }
       day.dataset.date = cell.iso;
+      if (cell.inRange) day.dataset.drop = cell.iso;
       var head = document.createElement("div");
       head.className = "dayhead";
       if (cell.inRange) {
@@ -639,30 +655,54 @@
         var marks = rows[Math.floor(item.startIndex / COLS)].marks[item.startIndex % COLS];
         var mark = document.createElement("button");
         mark.type = "button";
-        mark.className = "mark hatch-" + item.hatch;
-        mark.style.setProperty("--swatch", item.swatch);
-        mark.style.setProperty("--ink", item.ink);
+        mark.className = "mark kind-" + kindOf(item) + (item.done ? " is-done" : "");
         mark.dataset.item = item.key;
-        mark.setAttribute("aria-label", ariaLabel(item));
+        mark.dataset.id = item.serverId || item.id;
+        mark.dataset.date = iso(item.start);
+        mark.textContent = "⠇";
+        mark.setAttribute("aria-label", "Drag " + item.title);
         marks.appendChild(mark);
         return;
       }
       item.segments.forEach(function (seg) {
-        var bar = document.createElement("button");
-        bar.type = "button";
-        bar.className = "bar hatch-" + item.hatch +
+        var bar = document.createElement("div");
+        bar.className = "bar kind-" + kindOf(item) +
+          (item.done ? " is-done" : "") +
           (seg.first ? " is-first" : "") +
           (seg.last ? " is-last" : "");
-        bar.style.setProperty("--swatch", item.swatch);
-        bar.style.setProperty("--ink", item.ink);
         bar.style.setProperty("--col", String(seg.col));
         bar.style.setProperty("--span", String(seg.span));
         bar.style.setProperty("--lane", String(item.lane));
         bar.dataset.item = item.key;
+        bar.dataset.id = item.serverId || item.id;
+        bar.dataset.date = iso(item.start);
         bar.setAttribute("aria-label", ariaLabel(item));
+        if (seg.first) {
+          var grip = document.createElement("button");
+          grip.type = "button";
+          grip.className = "grip";
+          grip.textContent = "⠇";
+          grip.setAttribute("aria-label", "Drag " + item.title);
+          bar.appendChild(grip);
+        }
         var label = document.createElement("span");
+        label.className = "bar-title";
         label.textContent = item.title;
         bar.appendChild(label);
+        if (item.done) {
+          var done = document.createElement("span");
+          done.className = "done-tag";
+          done.textContent = "Done";
+          bar.appendChild(done);
+        }
+        if (seg.first) {
+          var move = document.createElement("button");
+          move.type = "button";
+          move.className = "move mini-move";
+          move.textContent = "Move to…";
+          move.setAttribute("aria-label", "Move " + item.title + " to another day or week");
+          bar.appendChild(move);
+        }
         rows[seg.row].bars.appendChild(bar);
       });
     });
@@ -672,6 +712,194 @@
     rows.forEach(function (row) { fragment.appendChild(row.days.parentNode); });
     yearEl.replaceChildren(fragment);
     renderAside(model);
+    paintBoard(model);
+  }
+
+  var boardSession = null;
+  var stackPage = 0;
+  var planExtras = { title: "", unscheduled: [], overload: [], start: "" };
+
+  function kindOf(item) {
+    if (!window.HorlogiumBoard) return "task";
+    return HorlogiumBoard.typeOf({
+      type: item.type,
+      waiting: String(item.type || "").toLowerCase() === "wait"
+    });
+  }
+
+  function boardItems(model) {
+    var list = [];
+    (model.items || []).forEach(function (item) {
+      if (!item.start || !item.end || item.offsheet) return;
+      list.push({
+        id: item.serverId || (item.id + "@" + iso(item.start)),
+        title: item.title,
+        category: item.category || "",
+        category_rank: item.category_rank,
+        goal: item.goal || "",
+        goal_rank: item.goal_rank,
+        type: item.type || "",
+        start: iso(item.start),
+        end: iso(item.end),
+        hours: item.hours == null || item.hours === "" ? null : Number(item.hours),
+        h_per_week: item.h_per_week == null || item.h_per_week === "" ? null : Number(item.h_per_week),
+        done: item.done === true,
+        rank: Number(item.rank) || 0,
+        waiting: String(item.type || "").toLowerCase() === "wait",
+        recurring: String(item.type || "").toLowerCase() === "recurring",
+        depends_on: item.depends_on || ""
+      });
+    });
+    return list;
+  }
+
+  function apiToRow(item) {
+    return {
+      id: item.id,
+      server_id: item.id,
+      title: item.title,
+      category: item.category,
+      type: item.type,
+      start: item.start,
+      end: item.end,
+      hours: item.hours,
+      h_per_week: item.h_per_week,
+      goal: item.goal || item.list,
+      goal_rank: item.goal_rank,
+      category_rank: item.category_rank,
+      rank: item.rank,
+      done: item.done,
+      depends_on: item.depends_on,
+      wait: item.wait === true || item.waiting === true,
+      kind: item.wait === true || item.waiting === true ? "wait" : "",
+      task_id: item.task_id,
+      version: item.version,
+      intake_id: item.intake_id,
+      notes: item.notes,
+      list: item.list,
+      source_note: item.source_note,
+      by: item.by,
+      refs: item.refs,
+      notice: item.notice
+    };
+  }
+
+  function drawItems(items, conflicts, sample) {
+    var model = compile(normalizeInput({
+      title: planExtras.title,
+      start: planExtras.start,
+      rows: items.map(apiToRow),
+      unscheduled: planExtras.unscheduled,
+      overload_weeks: planExtras.overload
+    }));
+    var previous = boardSession;
+    boardSession = previous || {};
+    boardSession.items = items;
+    boardSession.conflicts = conflicts;
+    boardSession.sample = sample;
+    if (sample && previous && previous.allItems) boardSession.allItems = previous.allItems;
+    else if (sample) boardSession.allItems = items;
+    render(model);
+  }
+
+  var shownModel = null;
+
+  function paintBoard(model) {
+    if (!window.HorlogiumBoard || !window.HorlogiumPlan) return;
+    if (model) shownModel = model;
+    if (model) {
+      planExtras.title = model.title || planExtras.title;
+      if (model.unscheduled) planExtras.unscheduled = model.unscheduled;
+      if (model.overload) planExtras.overload = model.overload;
+      if (model.start) planExtras.start = iso(model.start);
+    }
+    var items = boardSession ? boardSession.items : boardItems(model || { items: [] });
+    var conflicts = boardSession ? boardSession.conflicts : [];
+    if (!boardSession && model && model.start && model.last) {
+      conflicts = HorlogiumPlan.dayConflicts(items, model.start, model.last);
+    }
+    var sample = !!(boardSession && boardSession.sample);
+    showSample(sample);
+    if (sample) {
+      var sampleEl = document.getElementById("sample");
+      if (sampleEl) sampleEl.textContent = HorlogiumLoad.UNSAVED_LABEL;
+    }
+    var selected = HorlogiumPlan.iso(HorlogiumPlan.selectedDate());
+    var weekBoard = document.getElementById("week-board");
+    if (weekBoard && model && model.start) {
+      var anchor = HorlogiumPlan.parseIso(selected) || model.start;
+      if (anchor < model.start) anchor = model.start;
+      if (model.last && anchor > model.last) anchor = model.last;
+      var bounds = HorlogiumPlan.weekBounds(anchor);
+      var startIso = HorlogiumPlan.iso(bounds.start);
+      var endIso = HorlogiumPlan.iso(bounds.end);
+      var planFrom = iso(model.start);
+      var planTo = iso(model.last);
+      if (startIso < planFrom) startIso = planFrom;
+      if (endIso > planTo) endIso = planTo;
+      HorlogiumBoard.renderLanes(weekBoard, {
+        items: items.filter(function (item) { return item.end >= startIso && item.start <= endIso; }),
+        days: HorlogiumPlan.eachIso(startIso, endIso),
+        conflicts: (conflicts || []).filter(function (row) { return row.date >= startIso && row.date <= endIso; }),
+        selected: selected,
+        page: 0,
+        pageSize: 0
+      });
+    }
+    var stack = document.getElementById("year-stack");
+    if (stack) {
+      var info = HorlogiumBoard.renderStack(stack, {
+        items: items,
+        conflicts: conflicts,
+        page: stackPage,
+        pageSize: document.documentElement.getAttribute("data-profile") === "eink" ? 1 : 0
+      });
+      stackPage = info.page;
+      var pageLabel = document.getElementById("page-label");
+      if (pageLabel) pageLabel.textContent = "Page " + (info.page + 1) + " of " + info.pages;
+      var prev = document.getElementById("page-prev");
+      var next = document.getElementById("page-next");
+      if (prev) prev.disabled = info.page <= 0;
+      if (next) next.disabled = info.page >= info.pages - 1;
+    }
+    var conflictLine = document.getElementById("conflicts");
+    if (conflictLine) {
+      var onSelected = (conflicts || []).filter(function (row) { return row.date === selected; });
+      var other = (conflicts || []).length - onSelected.length;
+      var text = onSelected.map(function (row) { return row.note; }).join(" ");
+      if (other > 0) text += (text ? " " : "") + other + " other days are over full.";
+      if (!text && (conflicts || []).length) text = (conflicts || []).length + " days are over full.";
+      conflictLine.textContent = text;
+    }
+    if (window.HorlogiumBoard && HorlogiumBoard.markRuns) HorlogiumBoard.markRuns(yearEl, items);
+    if (window.HorlogiumEdit) HorlogiumEdit.syncUndo(document.getElementById("undo"), boardSession);
+    syncTodayLink();
+  }
+
+  function enrich(model, planId) {
+    if (!model.start || !window.HorlogiumPlan) return Promise.resolve();
+    var from = iso(model.start);
+    var to = iso(model.last);
+    var id = planId || new URLSearchParams(location.search).get("plan") || "kit-2026";
+    return HorlogiumPlan.loadRange(id, from, to).then(function (session) {
+      boardSession = session;
+      drawItems(session.items, session.conflicts, session.sample);
+    });
+  }
+
+  function commitBoard(patches, asUndo) {
+    if (!boardSession || !window.HorlogiumPlan) return Promise.resolve();
+    return HorlogiumPlan.commit(boardSession, patches, asUndo).then(function (next) {
+      var undo = next.undo;
+      var announce = next.announce;
+      var notices = next.notices;
+      boardSession = next;
+      boardSession.undo = undo;
+      boardSession.announce = announce;
+      boardSession.notices = notices;
+      drawItems(next.items, next.conflicts, next.sample);
+      return boardSession;
+    });
   }
 
   function decimalText(value) {
@@ -735,14 +963,43 @@
     }
   }
 
-  function dependLabel(raw) {
-    if (raw == null || String(raw).trim() === "") return "";
-    return String(raw).split(",").map(function (part) {
-      var id = part.trim();
-      if (!id) return "";
+  /* A list of task ids, or the older comma-separated string. */
+  function dependsIds(raw) {
+    if (raw == null || raw === "") return [];
+    if (typeof raw !== "string" && typeof raw.length === "number") {
+      var ids = [];
+      for (var i = 0; i < raw.length; i += 1) {
+        if (raw[i] == null || typeof raw[i] === "boolean" || raw[i] === "") continue;
+        var text = String(raw[i]).trim();
+        if (text) ids.push(text);
+      }
+      return ids;
+    }
+    return String(raw).split(",").map(function (part) { return part.trim(); }).filter(Boolean);
+  }
+
+  function dependLabel(raw, itemKey) {
+    var ids = dependsIds(raw);
+    if (!ids.length) return "";
+    var pending = [];
+    var text = ids.map(function (id) {
       var item = itemsById.get(id);
-      return item ? item.title : id;
+      if (item && item.title) return item.title;
+      var cached = window.HorlogiumPlan && HorlogiumPlan.cachedPredecessor(id);
+      if (cached) return cached.title;
+      pending.push(id);
+      return "task " + id;
     }).filter(Boolean).join(", ");
+    if (pending.length && window.HorlogiumPlan && HorlogiumPlan.resolvePredecessors) {
+      HorlogiumPlan.resolvePredecessors(pending.map(function (id) {
+        return { depends_on: id };
+      })).then(function () {
+        if (!itemKey || pinned !== itemKey) return;
+        var current = itemsById.get(itemKey);
+        if (current) fillDetail(current);
+      });
+    }
+    return text;
   }
 
   function hoursLabel(value) {
@@ -817,11 +1074,34 @@
     }
     addField(detailEl, "Estimate", item.est_source);
     addField(detailEl, "Goal", item.goal);
-    addField(detailEl, "Depends on", dependLabel(item.depends_on));
+    addField(detailEl, "Starts after", dependLabel(item.depends_on, item.key));
     addField(detailEl, "Cost", costLabel(item.cost));
     addField(detailEl, "Source note", item.source_note);
     addField(detailEl, "Notes", item.notes);
     addField(detailEl, "Reason", item.reason);
+    if (item.start) {
+      var tools = document.createElement("div");
+      tools.className = "item-actions";
+      tools.dataset.id = item.serverId || item.id;
+      tools.dataset.date = iso(item.start);
+      tools.appendChild(detailButton("grip", "⠇", "Drag " + item.title));
+      tools.appendChild(detailButton("nudge-up", "Up", "Move " + item.title + " up"));
+      tools.appendChild(detailButton("nudge-down", "Down", "Move " + item.title + " down"));
+      tools.appendChild(detailButton("move", "Move to…", "Move " + item.title + " to another day or week"));
+      var check = detailButton("check", item.done ? "Done" : "Mark done", item.done ? item.title + " is done" : "Mark " + item.title + " done");
+      check.setAttribute("aria-pressed", item.done ? "true" : "false");
+      tools.appendChild(check);
+      detailEl.appendChild(tools);
+    }
+  }
+
+  function detailButton(className, text, label) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
+    return button;
   }
 
   function place(left, top) {
@@ -903,7 +1183,10 @@
   }
 
   function planEndpoints(id) {
-    var enc = encodeURIComponent(id);
+    var exportId = window.HorlogiumLoad && HorlogiumLoad.exportPlanId
+      ? HorlogiumLoad.exportPlanId(id)
+      : id;
+    var enc = encodeURIComponent(exportId);
     return {
       jsonUrl: apiUrl("/api/plan/" + enc + ".json"),
       tsvUrl: apiUrl("/api/plan/" + enc + ".tsv")
@@ -915,9 +1198,16 @@
     if (!link) return;
     var params = new URLSearchParams(location.search);
     var kept = new URLSearchParams();
+    var date = window.HorlogiumPlan ? HorlogiumPlan.iso(HorlogiumPlan.selectedDate()) : "";
+    if (window.HorlogiumPlan) {
+      link.href = HorlogiumPlan.pageHref("today.html", date);
+      var week = document.getElementById("week-link");
+      if (week) week.href = HorlogiumPlan.pageHref("week.html", date);
+      return;
+    }
     if (params.get("plan")) kept.set("plan", params.get("plan"));
-    var mode = document.documentElement.getAttribute("data-mode");
-    if (mode === "eink" || mode === "paper") kept.set("mode", mode);
+    var layout = document.documentElement.getAttribute("data-layout");
+    if (layout === "desktop" || layout === "mobile" || layout === "print") kept.set("layout", layout);
     var q = kept.toString();
     link.href = "today.html" + (q ? "?" + q : "");
   }
@@ -953,8 +1243,10 @@
       var json = parts[0] == null ? null : JSON.parse(parts[0]);
       var merged = normalizeInput(json, parts[1]);
       if (!merged.title && planId) merged.title = planId;
-      render(compile(merged));
+      var model = compile(merged);
+      render(model);
       showSample(!!sample);
+      return enrich(model, planId);
     });
   }
 
@@ -1026,16 +1318,8 @@
     });
   }
 
-  function applyMode(mode, writeUrl) {
-    var eink = mode === "eink";
-    document.documentElement.setAttribute("data-mode", eink ? "eink" : "paper");
-    modeButton.textContent = eink ? "Paper" : "Eink";
-    modeButton.setAttribute("aria-pressed", eink ? "true" : "false");
-    if (writeUrl) {
-      var url = new URL(location.href);
-      url.searchParams.set("mode", eink ? "eink" : "paper");
-      history.replaceState(null, "", url);
-    }
+  function applyProfile() {
+    if (window.HorlogiumLoad) HorlogiumLoad.syncProfileButton();
     syncTodayLink();
   }
 
@@ -1056,6 +1340,7 @@
       hideSoon();
     });
     root.addEventListener("click", function (event) {
+      if (event.target.closest(".grip, .move, .nudge-up, .nudge-down, .check")) return;
       var el = event.target.closest("[data-item]");
       if (!el) return;
       window.clearTimeout(hideTimer);
@@ -1084,26 +1369,59 @@
     if (event.key === "Escape") unpin();
   });
 
-  modeButton.addEventListener("click", function () {
-    modeLocked = true;
-    var next = document.documentElement.getAttribute("data-mode") === "eink" ? "paper" : "eink";
-    applyMode(next, true);
+  var profileButton = document.getElementById("profile-toggle") || document.getElementById("mode-toggle");
+  if (profileButton) profileButton.addEventListener("click", function () {
+    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+    applyProfile();
+    if (shownModel) paintBoard(shownModel);
   });
+
+  var pagePrev = document.getElementById("page-prev");
+  var pageNext = document.getElementById("page-next");
+  if (pagePrev) pagePrev.addEventListener("click", function () {
+    stackPage -= 1;
+    if (shownModel) paintBoard(shownModel);
+  });
+  if (pageNext) pageNext.addEventListener("click", function () {
+    stackPage += 1;
+    if (shownModel) paintBoard(shownModel);
+  });
+
+  if (window.HorlogiumEdit) {
+    HorlogiumEdit.watch(document.body, {
+      item: function (id) {
+        var pool = (boardSession && (boardSession.allItems || boardSession.items)) || [];
+        for (var i = 0; i < pool.length; i += 1) if (String(pool[i].id) === String(id)) return pool[i];
+        return null;
+      },
+      itemsOn: function (date) {
+        var pool = (boardSession && (boardSession.allItems || boardSession.items)) || [];
+        return pool.filter(function (item) { return item.start <= date && item.end >= date; });
+      },
+      items: function () {
+        return (boardSession && (boardSession.allItems || boardSession.items)) || [];
+      },
+      commit: commitBoard,
+      undoPatches: function () {
+        if (!boardSession || !boardSession.undo) return null;
+        return boardSession.undo.map(function (patch) {
+          return { id: patch.id, fields: patch.fields, before: {} };
+        });
+      }
+    });
+  }
 
   document.getElementById("print-sheet").addEventListener("click", function () {
     window.print();
   });
 
-  var initial = new URLSearchParams(location.search).get("mode");
-  modeLocked = initial === "eink" || initial === "paper" || initial === "color";
-  applyMode(document.documentElement.getAttribute("data-mode"), false);
-  if (!modeLocked && window.matchMedia) {
-    var mq = window.matchMedia("(prefers-contrast: more), (monochrome)");
-    var onChange = function () {
-      if (!modeLocked) applyMode(mq.matches ? "eink" : "paper", false);
-    };
-    if (mq.addEventListener) mq.addEventListener("change", onChange);
+  if (window.HorlogiumLoad) {
+    HorlogiumLoad.watchLayout(function () {
+      if (shownModel) paintBoard(shownModel);
+    });
+    HorlogiumLoad.syncProfileButton();
   }
+  applyProfile();
 
   window.Horlogium = {
     setPlan: setPlan,

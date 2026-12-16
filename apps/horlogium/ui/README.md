@@ -1,11 +1,30 @@
-# Horlogium year view
+# Horlogium plan views
+
+There is no Task Wizard app. The year, week, and day views live here.
 
 `year.html` is one paper sheet for a whole plan year. Days run in a
 single grid, 21 columns wide (three weeks, Monday first), and continue
 from row to row. A sprint, or any other task that covers more than one
 day, is a bar. A row with `start` = `end` is a mark, including each
-occurrence of a recurring task. Categories have a colour on screen and
-a hatch pattern in eink.
+occurrence of a recurring task. `week.html` is the same plan as category
+lanes across seven days. `today.html` is one day (the Daily view);
+`day.html` redirects there and keeps the query string. Day, week, and
+year link to each other and keep `date`, `plan`, and `mode`.
+
+Item types are a small uppercase tag (PLAN, TASK, SPRINT, REPEAT, WAIT)
+and a border: thin, thick, double, dashed, or dotted. Category lanes
+are labeled with the category rank, then the name (`1 Shop`). A legend
+row counts the types. Done is a strike-through plus the word Done.
+Every item has a grip (`⠇`) and a Move to… control. Drag uses pointer
+events, so a finger works as well as a mouse. Space or Enter picks an
+item up, the arrow keys move it, Enter drops it, and Escape cancels.
+The same text is announced in the live region. `data-profile="eink"`
+pages with Previous page and Next page instead of scrolling. The legacy
+query `?mode=eink` sets that profile.
+
+Print of the year sheet is one landscape page. The sheet is 262mm by
+188mm with a 5mm margin, which fits one Letter landscape page and one
+A4 landscape page.
 
 The WizardOS server serves this folder at `/apps/horlogium/ui/year.html`
 when `WOS_ROOT` is the repository. From this folder, on its own:
@@ -19,9 +38,10 @@ and open `year.html` on that port. The page’s own files are relative
 
 ## Where the plan comes from
 
-1. `?plan=<category.plan>` loads `GET /api/plan/<id>.json` and
-   `GET /api/plan/<id>.tsv`. The id is the plan’s `category.plan`
-   string, for example `?plan=kit-2026`.
+1. `?plan=<intake id>` loads the export `POST /api/plan/generate`
+   names. That response’s `id` is `plan-<intake id>`, so `?plan=kit-2026`
+   fetches `GET /api/plan/plan-kit-2026.json` and the sibling `.tsv`.
+   An id that already starts with `plan-` is used as given.
 2. `?plan=` may instead be a URL ending in `.json` or `.tsv`. The page
    also fetches the sibling extension.
 3. Otherwise `window.HORLOGIUM_PLAN` (export JSON, or a TSV string) and
@@ -45,7 +65,11 @@ and open `year.html` on that port. The page’s own files are relative
       "start": "2026-01-05",
       "end": "2026-01-05",
       "hours": 1.0,
-      "notes": ""
+      "notes": "",
+      "refs": [],
+      "category_rank": 1,
+      "goal_rank": 1,
+      "depends_on": []
     }
   ],
   "overload_weeks": [
@@ -57,8 +81,12 @@ and open `year.html` on that port. The page’s own files are relative
 }
 ```
 
-`rows` are scheduled occurrences. A recurring task has one row per
-occurrence, and that row has `start` = `end`. `unscheduled` holds tasks
+Each row is one plan item: integer `category_rank` and `goal_rank`
+(`1` is first), `depends_on` as a list of task ids, and `refs` (note
+ids, or `[]`). The TSV `depends_on` cell stays the same ids,
+comma-separated, because a TSV cell is text. `rows` are scheduled
+occurrences. A recurring task has one row per occurrence, and that
+row has `start` = `end`. `unscheduled` holds tasks
 the planner did not place, including `habit-reserved`. Those are listed
 beside the sheet, not drawn on the grid. `overload_weeks` is listed
 there too.
@@ -110,15 +138,79 @@ Those label rules are `format_day`, `format_span`, `format_month_label`,
 and `plan_last_day` in `core/horlogium.py`. `year.js` copies
 them. The Python tests check a span that crosses the year end.
 
-`?mode=eink` is black and white. `?mode=paper` forces colour. With no
-mode, the page follows `prefers-contrast: more` and `monochrome`. Print
-is one landscape page; the side list stays off that page.
+`data-profile="eink"` is black on white, with no shadows, no gray fills,
+and no motion. `data-profile="phone"` is the same ink with large tap
+targets. The profile is read from `localStorage` key `wos.profile`.
+`?profile=phone` or `?profile=eink` overrides that value and writes it
+back. The old `?mode=eink` is a legacy alias for `data-profile="eink"`.
+Nothing is stored and no profile attribute is set when neither the
+query nor `wos.profile` names one. `prefers-contrast` does not choose
+the profile.
+
+`data-layout` is separate: `print`, `desktop`, or `mobile`. A narrow
+window (800px or less) is mobile unless `?layout=` says otherwise.
+Links between the year, the week, and the day keep `layout`, `date`,
+and `plan`. They do not copy the profile; the next page reads
+`wos.profile`. Print is one landscape page; the side list and the lane
+board stay off that page.
+
+## Items
+
+Day, week, and year read Peon #3's
+`GET /api/plan/items?from=YYYY-MM-DD&to=YYYY-MM-DD`. The page's `?plan=`
+is sent as `intake_id`. Horlogium does not register that route.
+A move, a reorder, a done mark, or undo sends
+`PATCH /api/plan/items/{id}` with any of `start`, `end`, `done`, and
+`rank`, plus `base_version` copied from the item's `version`. The page
+then draws what the server returns.
+
+A stale `base_version` is HTTP 409. The page reloads the range and says
+`Changed elsewhere, reloaded.` Dependency problems at that commit are a
+`conflicts` list of plain-text strings on a successful write. The page
+shows that text next to the item and leaves the item where the server
+put it. A non-JSON error body is shown as itself and the local move is
+not kept.
+
+If that API is a 404, not JSON, or a network error, the pages fall
+back to `fixtures/plan.json`, `fixtures/plan.tsv`, and
+`fixtures/items.json`, show Sample data, and keep edits in memory. The
+label says those edits are not saved. An empty `{items:[]}` is a real
+answer, not the fixture.
+
+A planning task (`type` `planning`, or the older word `plan`) that
+shares `intake_id` and `task_id` is one run. Peon #3 emits one plan
+item per session day, so each of those items is `Day 2 of 5`. A wait
+item with the same key is the dotted `Waiting for info` gap. Moving
+one piece moves the whole run. A planning row that still spans several
+days stays one session. The page does not invent a session for each
+date inside it, and it does not turn a calendar hole into a wait.
+
+Scrolls are the note ids on `refs`. The count is `refs.length`. Notes
+and `source_note` are not parsed for it.
+
+At `7e3a9e4` every plan item has `category_rank` and `goal_rank`
+(integers, `1` first, `0` when the category or goal was not stamped)
+and `depends_on` (task ids, or `[]`). Ordering and the over-full flag
+use the user's rank, then category rank, then goal rank. `depends_on`
+is `Starts after` the predecessor's title when that task is in the
+loaded range, and the title links to the predecessor's last day.
+A predecessor outside that range is `GET /api/plan/items?task_id=<id>`
+(cached). The label uses the title only when a returned item really
+has that `task_id`. A 404, an error, or no match is `task <id>`,
+as in `Starts after task 12`. When a field is absent, category
+rank still comes from the category name, goal rank follows that, and
+there is no hint.
+
+Over-full days are a plain-text note. The flagged item is the one that
+crosses the day's share of the 24 hour week, after that same order.
 
 ## Today
 
-`today.html` is the list for one day, meant for a phone. It renders
-`GET /api/today` and nothing else: hours, recurring sessions, and wait
-rows (shown as `Waiting`). The line under the date is the promise,
+`today.html` is the daily view, meant for a phone and for e-ink. When
+the items API answers, the day is category lanes and writes go through
+PATCH. When that API is missing and `GET /api/today` answers, the page
+still renders that list: hours, recurring sessions, and wait rows
+(shown as `Waiting`). The line under the date is the promise,
 `Do today's list and the year stays on track.`
 
 Checking a row `POST`s `/api/oplog`. The server appends one JSON line to
@@ -128,12 +220,14 @@ The file is never rewritten. The host is `host` in `config.js` (empty
 means this page’s origin). No model is involved.
 
 `?plan=kit-2026` is the bundled fixture. `?date=YYYY-MM-DD` picks the
-day; without it the service uses the machine’s date. `?mode=eink` is
-black and white. Done is the word `Done` and a check mark, not a colour.
+day; without it the service uses the machine’s date. `?profile=eink`
+or the legacy `?mode=eink` is black and white and is stored as
+`wos.profile`. Done is the word `Done` and a check mark, not a colour.
 The row buttons are large enough to tap and work from the keyboard.
 Today and Year link to each other. The year sheet still asks
-`GET /api/plan/<id>.json` first. When that plan is not published
-there, it loads the copy Horlogium keeps for Today:
+`GET /api/plan/plan-<id>.json` first (the id generate returns). When
+that plan is not published there, it loads the copy Horlogium keeps
+for Today, under the intake id:
 `GET /api/horlogium/plan/<id>.json` and the sibling `.tsv`.
 
 `load.js` is the only fetch. It checks the status and the content

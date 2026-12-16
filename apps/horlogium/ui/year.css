@@ -1,19 +1,19 @@
-/* Paper wall calendar. Colour is the default; eink is black, white, and hatch. */
+/* One sheet, black on white. Categories are lanes, not colours. */
 
 :root {
   color-scheme: light;
-  --ink: #1c1612;
-  --paper: #f6f1e6;
-  --desk: #c9c0b2;
-  --line: rgba(28, 22, 18, 0.35);
-  --line-strong: #1c1612;
-  --weekend: #efe4d2;
-  --today: #9a3030;
-  --muted: #6b5f52;
-  --slip: #fffdf8;
+  --ink: #000;
+  --paper: #fff;
+  --desk: #fff;
+  --line: #000;
+  --line-strong: #000;
+  --weekend: #fff;
+  --today: #000;
+  --muted: #000;
+  --slip: #fff;
 }
 
-html[data-mode="eink"] {
+html[data-profile="eink"] {
   --ink: #000;
   --paper: #fff;
   --desk: #fff;
@@ -45,30 +45,23 @@ body {
   line-height: 1.35;
 }
 
-html[data-mode="paper"] body {
-  background-image:
-    radial-gradient(ellipse at 8% -10%, rgba(255, 252, 245, 0.75), transparent 46%),
-    radial-gradient(ellipse at 100% 100%, rgba(90, 70, 50, 0.14), transparent 42%);
+html[data-profile="phone"] body {
+  background-image: none;
 }
 
 .sheet {
-  width: min(1120px, calc(100% - 2rem));
+  width: min(90rem, calc(100% - 2rem));
   margin: 1.25rem auto 2rem;
   padding: 1.05rem 1.1rem 0.75rem;
   background: var(--paper);
   color: var(--ink);
   border: 1px solid var(--line-strong);
-  box-shadow:
-    0 0 0 4px var(--paper),
-    0 0 0 5px var(--line-strong),
-    0 16px 36px rgba(40, 30, 20, 0.16);
+  box-shadow: none;
   overflow-x: auto;
 }
 
-html[data-mode="eink"] .sheet {
-  box-shadow:
-    0 0 0 4px #fff,
-    0 0 0 5px #000;
+html[data-profile="eink"] .sheet {
+  box-shadow: none;
 }
 
 .mast-top {
@@ -237,16 +230,14 @@ h1 {
   border-right-color: var(--line-strong);
 }
 
-html[data-mode="paper"] .day.is-before,
-html[data-mode="paper"] .day.is-beyond,
-html:not([data-mode]) .day.is-before,
-html:not([data-mode]) .day.is-beyond {
+.day.is-before,
+.day.is-beyond {
   background-image: repeating-linear-gradient(
     -45deg,
-    transparent,
-    transparent 4px,
-    rgba(28, 22, 18, 0.045) 4px,
-    rgba(28, 22, 18, 0.045) 5px
+    #fff,
+    #fff 4px,
+    #000 4px,
+    #000 5px
   );
 }
 
@@ -315,10 +306,15 @@ html:not([data-mode]) .day.is-beyond {
 }
 
 .mark {
-  width: 0.62rem;
-  height: 0.62rem;
+  width: 1.15rem;
+  height: 1.15rem;
   padding: 0;
-  border-radius: 1px;
+  border: 1px solid #000;
+  border-radius: 0;
+  background: #fff;
+  color: #000;
+  font-size: 0.75rem;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -366,8 +362,8 @@ html:not([data-mode]) .day.is-beyond {
   margin: 0;
   padding: 0 0.28rem;
   border: 1px solid var(--ink);
-  background: var(--swatch);
-  color: var(--ink);
+  background: #fff;
+  color: #000;
   display: flex;
   align-items: center;
   font: inherit;
@@ -423,17 +419,17 @@ html:not([data-mode]) .day.is-beyond {
 }
 .hatch-7 { --hatch: repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 5px); }
 
-html[data-mode="eink"] .bar,
-html[data-mode="eink"] .mark,
-html[data-mode="eink"] .swatch {
+html[data-profile="eink"] .bar,
+html[data-profile="eink"] .mark,
+html[data-profile="eink"] .swatch {
   background-color: #fff;
   background-image: var(--hatch);
   color: #000;
   border-color: #000;
 }
 
-html[data-mode="eink"] .dow span:nth-child(7n+6),
-html[data-mode="eink"] .dow span:nth-child(7n+7) {
+html[data-profile="eink"] .dow span:nth-child(7n+6),
+html[data-profile="eink"] .dow span:nth-child(7n+7) {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -448,7 +444,7 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   background: var(--slip);
   color: var(--ink);
   border: 1px solid var(--line-strong);
-  box-shadow: 3px 3px 0 var(--line-strong);
+  box-shadow: none;
   font-size: 0.82rem;
 }
 
@@ -564,7 +560,7 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
 }
 
 @media (prefers-contrast: more), (monochrome) {
-  html:not([data-mode="paper"]) {
+  html[data-profile="eink"] {
     --ink: #000;
     --paper: #fff;
     --desk: #fff;
@@ -576,37 +572,37 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
     --slip: #fff;
   }
 
-  html:not([data-mode="paper"]) body {
+  html[data-profile="eink"] body {
     background-image: none;
   }
 
-  html:not([data-mode="paper"]) .sheet {
-    box-shadow:
-      0 0 0 4px #fff,
-      0 0 0 5px #000;
+  html[data-profile="eink"] .sheet {
+    box-shadow: none;
   }
 
-  html:not([data-mode="paper"]) .bar,
-  html:not([data-mode="paper"]) .mark,
-  html:not([data-mode="paper"]) .swatch {
+  html[data-profile="eink"] .bar,
+  html[data-profile="eink"] .mark,
+  html[data-profile="eink"] .swatch {
     background-color: #fff;
-    background-image: var(--hatch);
+    background-image: none;
     color: #000;
     border-color: #000;
   }
 
-  html:not([data-mode="paper"]) .day.is-before,
-  html:not([data-mode="paper"]) .day.is-beyond {
+  html[data-profile="eink"] .day.is-before,
+  html[data-profile="eink"] .day.is-beyond {
     background-image: none;
   }
 
-  html:not([data-mode="paper"]) .dow span:nth-child(7n+6),
-  html:not([data-mode="paper"]) .dow span:nth-child(7n+7) {
+  html[data-profile="eink"] .dow span:nth-child(7n+6),
+  html[data-profile="eink"] .dow span:nth-child(7n+7) {
     text-decoration: underline;
     text-underline-offset: 0.18em;
   }
 }
 
+/* One Letter landscape page (279.4mm × 215.9mm) and one A4 landscape
+   page (297mm × 210mm). The 262mm × 188mm sheet plus a 5mm margin fits both. */
 @page {
   size: landscape;
   margin: 5mm;
@@ -642,7 +638,13 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   .status,
   .detail,
   .aside,
-  .noscript {
+  .noscript,
+  .board,
+  .stack,
+  .pager,
+  .hint,
+  .live,
+  .bar-tools {
     display: none !important;
   }
 
@@ -713,6 +715,13 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
     bottom: 0.3mm;
   }
 
+  #conflicts,
+  .bar .grip,
+  .bar .move,
+  .bar .done-tag {
+    display: none !important;
+  }
+
   .bar {
     font-size: 6pt;
     font-weight: 600;
@@ -725,6 +734,8 @@ html[data-mode="eink"] .dow span:nth-child(7n+7) {
   .swatch {
     width: 2.2mm;
     height: 2.2mm;
+    font-size: 0;
+    color: transparent;
   }
 
   * {

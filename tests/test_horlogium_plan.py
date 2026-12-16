@@ -116,7 +116,16 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
                 list(row)[:7],
                 ["task_id", "title", "type", "start", "end", "hours", "notes"],
             )
-            self.assertLessEqual(set(row) - {"task_id", "title", "type", "start", "end", "hours", "notes"}, {"wait", "kind"})
+            extra = set(row) - {"task_id", "title", "type", "start", "end", "hours", "notes"}
+            self.assertLessEqual(extra - {"wait", "kind"}, {"refs", "category_rank", "goal_rank", "depends_on"})
+            self.assertIsInstance(row["category_rank"], int)
+            self.assertFalse(isinstance(row["category_rank"], bool))
+            self.assertIsInstance(row["goal_rank"], int)
+            self.assertFalse(isinstance(row["goal_rank"], bool))
+            self.assertIsInstance(row["depends_on"], list)
+            self.assertTrue(all(isinstance(dep, int) and not isinstance(dep, bool) for dep in row["depends_on"]))
+            self.assertEqual(row["depends_on"], sorted(row["depends_on"]))
+            self.assertIsInstance(row["refs"], list)
             self.assertIsInstance(row["task_id"], int)
             self.assertRegex(row["start"], ISO_DATE)
             self.assertRegex(row["end"], ISO_DATE)
@@ -147,6 +156,10 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
             (row["task_id"], row["start"]): row["hours"]
             for row in self.plan["rows"]
         }
+        json_deps = {
+            (row["task_id"], row["start"]): row["depends_on"]
+            for row in self.plan["rows"]
+        }
         for row in self.tsv_rows:
             for column in COLUMNS:
                 self.assertIn(column, row)
@@ -168,9 +181,9 @@ class HorlogiumPlanFixtureTest(unittest.TestCase):
                 format_hours(by_key[(task_id, row["start"])], iso_week_count(start, end)),
             )
             self.assertRegex(row["depends_on"], DEPENDS)
-            if row["depends_on"]:
-                ids = [int(part) for part in row["depends_on"].split(",")]
-                self.assertEqual(ids, sorted(ids))
+            listed = [int(part) for part in row["depends_on"].split(",")] if row["depends_on"] else []
+            self.assertEqual(listed, sorted(listed))
+            self.assertEqual(listed, json_deps[(task_id, row["start"])])
             self.assertRegex(row["cost"], COST)
             self.assertTrue(row["title"].strip())
             if row["category"]:
