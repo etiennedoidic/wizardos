@@ -250,6 +250,93 @@ process listens on `127.0.0.1` only. `WOS_PORT` changes the port.
 `$WOS_DATA/horlogium/plans/<id>.json` (and an optional sibling `.tsv`)
 is that id. Otherwise `kit-2026` is the fixture in this folder.
 
+## Today is the home
+
+The shell (`shell/` on `cremeux/shell-css`) is not on this branch, and
+the shared launcher under `fixtures/app/` is not Horlogium's. Horlogium's
+own entry is `index.html` in this folder. It opens `today.html` and
+keeps the query string. The WizardOS server already serves this folder's
+empty path as `today.html`. A shell that wants Today as home should open
+`/apps/horlogium/ui/` or `/apps/horlogium/ui/index.html`.
+
+The day is time blocks from `GET /api/schedule/day?date=YYYY-MM-DD`:
+`{date, blocks:[{start, end, title, kind, task_id, steps:[{id, title, minutes, done, by}]}]}`.
+`start` and `end` are `HH:MM`. An empty `end` is an open block.
+Phone and mobile show a vertical timeline. Desktop shows the one-line
+strip (`Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–`) and the
+list under it. A block with a `task_id` opens that block's steps. A
+step check is `POST /api/oplog` (`op` `check`, `row_id` the step id).
+`PATCH /api/plan/items` changes the plan item, not the step.
+
+The week uses `GET /api/schedule/week?start=YYYY-MM-DD` (the Monday),
+`{start, days:[{date, blocks}]}`. Each day has the same blocks.
+
+A 404, a network failure, or a body without `blocks` or `days` falls
+back to `fixtures/schedule-day.json` and `fixtures/schedule-week.json`.
+The bordered Sample data label stays. An empty `blocks` list is a real
+empty day, not the fixture.
+
+## Empty day
+
+Tools, the calendar, and the to-do list are three regions (`#day-tools`,
+`#strip` plus `#timeline`, `#todos`). An empty day offers Bring
+outstanding tasks into view (undone items that do not cover the day,
+each with Move to today), Plan this day (opens the review), Start a
+planning Seance, and Free day. Free day is `POST /api/schedule/day`
+with `{date, free: true}`. That route is pending. A 404 keeps the
+choice on the page, shows Sample data, and then the day reads "This
+day is free." with the tools gone. The week does the same per day.
+
+Seance is `POST /api/seance` with `{prompt, context_note_ids}` (the
+route on `peon2/seance`). The page probes with `GET /api/seance`. HTTP
+405 or 2xx enables the button. 404, 503 (`WOS_AI=off`), or a network
+failure leaves a disabled button that says AI is off. The page does
+not call the model on load.
+
+## Year plan review
+
+After intake, open `/apps/horlogium/ui/review.html?plan=<intake id>`.
+That is the URL for the intake form to call. The page restacks tasks
+with Up, Down, and a drag grip, edits `hours`, and sets `h_per_week`
+with a weekly or daily unit. The line is the weekly workload of tasks
+that cover the focus week, against `GET /api/plan/free-hours?intake_id=`
+which is pending and assumed to return `{weekly_free_hours}`. The
+fixture is 28, so the line can read `31 of 28 free hours, 3 over`.
+Next 3 months lists tasks that start within 92 days. Intake is once a
+year; the page says tasks are expanded here, not back in intake. Writes
+are `PATCH /api/plan/items/{id}`.
+
+## Provenance, blocked, and a decision
+
+`by`, `source`, or `provenance` of `llm_written` is a small
+`✦ drafted` marker. `llm_formatted` is `✦ formatted`. Human text has
+no marker. `by` `agent` is not that marker. Those rows are Changes by
+agent, each with Undo: `PATCH /api/plan/items/{id}` using the stored
+`undo` fields and `base_version`. The list is
+`GET /api/plan/agent-changes`, pending, with
+`fixtures/agent-changes.json` as the fallback.
+
+A task is Blocked when `depends_on` is not done (a predecessor that is
+not in the loaded range counts as not done) or a wait is active.
+`wait_text`, or `notes` when a wait is active, is shown as
+`Waiting on X`.
+
+Marking a planning task done (`type` `planning` or `plan`) asks
+"What did you decide?". Submit saves `POST /api/grimoire/inbox` with
+`{task_id, title: "Decision", body}`. When that route is missing, the
+note is `PATCH` on the plan item's `notes`. Related tasks (same
+`intake_id`, same category, or a `depends_on` link) are checkboxes.
+Apply sends the note to the checked tasks. Skip and an empty selection
+write nothing.
+
+## Skin
+
+`skin-system6.css` is the default on the year, week, today, and review
+pages: 1px black rules, a striped title bar, square close boxes, a
+Chicago-like face with no font files, and a 1-bit dither. E-ink drops
+the dither and the offset shadow and stays black and white. Phone tap
+targets stay at least 44px.
+
 ## Checks
 
 ```
