@@ -363,7 +363,7 @@
       var li = document.createElement("li");
       var check = button("step", step.title, function () {
         var next = !step.done;
-        var version = stepBaseVersion(step, block, state.schedule, state.intakeVersion);
+        var version = stepBaseVersion(step, state.schedule, state.intakeVersion);
         global.HorlogiumLoad.postCheck(block.task_id, step.id, next, version).then(function (result) {
           var status = result ? result.status : 0;
           if (status === 409) {
@@ -620,17 +620,16 @@
     global.HorlogiumHome._dayState = state;
   }
 
-  function stepBaseVersion(step, task, schedule, intakeVersion) {
-    function pick(source) {
-      if (!source) return null;
-      if (typeof source.base_version === "number") return source.base_version;
-      if (typeof source.version === "number") return source.version;
-      return null;
-    }
-    var found = pick(step);
-    if (found == null) found = pick(task);
-    if (found == null) found = pick(schedule);
-    if (found == null && typeof intakeVersion === "number") found = intakeVersion;
+  function recordVersion(source) {
+    if (typeof source === "number") return source;
+    if (source && typeof source.version === "number") return source.version;
+    return null;
+  }
+
+  function stepBaseVersion(step, schedule, intakeVersion) {
+    var found = recordVersion(step);
+    if (found == null) found = recordVersion(schedule);
+    if (found == null) found = recordVersion(intakeVersion);
     return found;
   }
 

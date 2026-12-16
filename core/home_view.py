@@ -5,22 +5,24 @@ them. ``apps/horlogium/ui/home.js`` copies these functions. Keep the
 two in step.
 
 * ``GET /api/schedule/day?date=YYYY-MM-DD`` returns
-  ``{date, resolution, free, blocks}``. ``free`` true is a free day
-  even when ``blocks`` is empty. A block is ``start``, ``end``,
-  ``title``, ``kind``, ``task_id``, and ``steps``. Clock times are
+  ``{date, resolution, free, version, blocks}``. ``version`` is the
+  intake version. ``free`` true is a free day even when ``blocks`` is
+  empty. A block is ``start``, ``end``, ``title``, ``kind``,
+  ``task_id``, and ``steps``. A step is
+  ``{id, title, minutes, done, by, version}``. Clock times are
   ``HH:MM``. A null ``end`` is an open block (``Workout 5–``).
 * ``GET /api/schedule/week?start=YYYY-MM-DD`` returns
-  ``{start, end, dates, resolution, free_days, blocks}``. ``blocks`` is
-  one flat list; each block carries ``date``. This module groups that
-  list by date. At ``resolution`` ``week`` or ``month``, ``start`` and
-  ``end`` are null and ``bucket`` is set, and the blocks are grouped
-  by bucket.
+  ``{start, end, dates, resolution, free_days, version, blocks}``.
+  ``version`` is the same intake version. ``blocks`` is one flat list;
+  each block carries ``date``. This module groups that list by date.
+  At ``resolution`` ``week`` or ``month``, ``start`` and ``end`` are
+  null and ``bucket`` is set, and the blocks are grouped by bucket.
 * A step check is ``PATCH /api/tasks/{task_id}/steps/{step_id}``
-  with ``{done, base_version}``. ``base_version`` comes from the step,
-  the task, or the schedule body. A missing one is HTTP 400. HTTP 409
-  means refetch.
+  with ``{done, base_version}``. ``base_version`` is ``step.version``,
+  then the day or week response's ``version``, then
+  ``GET /api/intake/{id}`` ``version``. A missing one is HTTP 400.
+  HTTP 409 means refetch.
 * Free hours are ``free_hours_per_week`` on ``GET /api/intake/{id}``.
-  That document's ``version`` is the intake ``base_version``.
 * ``POST /api/schedule/day`` with ``{date, free, intake_id}`` marks a
   free day.
 * ``POST /api/seance`` is Seance (``peon2/seance``). HTTP 404 or 503
@@ -316,15 +318,35 @@ def _version(source: Mapping[str, Any] | None) -> int | None:
     return None
 
 
+def _record_version(source: Any) -> int | None:
+    """The ``version`` field, or a bare integer. Not a task's own version."""
+
+    if isinstance(source, bool) or source is None:
+        return None
+    if isinstance(source, int):
+        return source
+    if isinstance(source, str) and source.strip().isdigit():
+        return int(source.strip())
+    if not isinstance(source, Mapping) or "version" not in source:
+        return None
+    return _version({"version": source.get("version")})
+
+
 def step_base_version(
     step: Mapping[str, Any] | None = None,
-    task: Mapping[str, Any] | None = None,
     schedule: Mapping[str, Any] | None = None,
+    intake: Any = None,
 ) -> int | None:
-    """Version for a step PATCH: the step, then the task, then the schedule."""
+    """``base_version`` for a step PATCH.
 
-    for source in (step, task, schedule):
-        found = _version(source)
+    Order is the step's ``version``, then the top-level ``version`` of
+    the day or week response that carried the step, then the intake
+    document from ``GET /api/intake/{id}``. A task block has no
+    ``version`` in the schedule payload, so it is not consulted.
+    """
+
+    for source in (step, schedule, intake):
+        found = _record_version(source)
         if found is not None:
             return found
     return None

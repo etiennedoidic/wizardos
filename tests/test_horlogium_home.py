@@ -214,9 +214,22 @@ class ScheduleServerTest(unittest.TestCase):
         body = step_patch(True, 1)
         self.assertEqual(path, "/api/tasks/12/steps/121")
         self.assertEqual(body, {"done": True, "base_version": 1})
-        self.assertEqual(step_base_version({"id": 121}, {"task_id": 12, "version": 4}, {"version": 9}), 4)
-        self.assertEqual(step_base_version({"version": 2}, {"version": 4}, {"version": 9}), 2)
-        self.assertEqual(step_base_version(None, None, {"version": 9}), 9)
+        self.assertEqual(step_base_version({"version": 2}, {"version": 9}, {"version": 4}), 2)
+        self.assertEqual(
+            step_base_version({"id": 121}, {"version": 9, "blocks": [{"task_id": 12, "version": 7}]}, 4),
+            9,
+        )
+        self.assertEqual(
+            step_base_version({"id": 121}, {"date": "2026-12-11", "blocks": [{"task_id": 12, "version": 7}]}, {"version": 4}),
+            4,
+        )
+        self.assertEqual(step_base_version(None, {"start": "2026-12-07", "version": 9, "blocks": []}, 4), 9)
+        self.assertEqual(DAY["version"], 1)
+        self.assertEqual(WEEK["version"], 1)
+        self.assertNotIn("version", DAY["blocks"][0])
+        for block in DAY["blocks"] + WEEK["blocks"]:
+            for step in block["steps"]:
+                self.assertEqual(step["version"], DAY["version"])
         with self.assertRaises(ValueError):
             step_patch(True, None)
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)

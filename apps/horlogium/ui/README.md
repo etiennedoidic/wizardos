@@ -268,8 +268,9 @@ strip (`Chores 7am · Work 8–3 · Palmwizard 3–5 · Workout 5–`) and the
 list under it. That strip is the only summary line. A block with a
 `task_id` opens that block's steps. A step check is
 `PATCH /api/tasks/{task_id}/steps/{step_id}` with `{done, base_version}`.
-`base_version` is taken from the step, then the task, then the schedule,
-then the intake `version`. A missing one is HTTP 400. HTTP 409 refetches
+`base_version` is the step's `version`, then the day or week
+response's `version`, then `version` on `GET /api/intake/{id}`. A missing
+one is HTTP 400. HTTP 409 refetches
 the day and says "Changed elsewhere."
 `PATCH /api/plan/items` changes the plan item, not the step.
 
