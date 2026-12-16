@@ -90,8 +90,9 @@ view reads `start`. When both are sent, `start` wins and both are stored
 as that day. `year` is that day's year when `start` is set. When
 `start` is omitted, `year` is the fallback a year view uses (1 January).
 
-`by` on the document, a category, a goal, or a task is `human` or
-`agent`. It records who wrote the record. It defaults to `human`.
+`by` on every text-bearing record and on each step is `human`,
+`llm_written`, or `llm_formatted`. A stored `agent` is read back as
+`llm_written`. It defaults to `human`.
 
 ## Answers and progress
 
@@ -132,7 +133,7 @@ A task record:
 | `id` | Integer. Plan items use this as `task_id`. |
 | `title` | Task title. Input `name` is stored as `title`. |
 | `type` | `planning`, `work`, `sprint`, `recurring`, `habit-reserved`, or `wait`. |
-| `by` | `human` or `agent`. |
+| `by` | `human`, `llm_written`, or `llm_formatted`. `agent` is stored as `llm_written`. |
 | `category_id`, `goal_id`, `list_id` | Integers. `goal_id` and `list_id` are the goal id. |
 | `category`, `list` | Category name and goal name. |
 | `parent_id` | Parent task id, or null. |
@@ -350,3 +351,126 @@ Saving an intake writes one Markdown file per category at
 category's goals, tasks, and the text of each task's source note.
 `POST /api/grimoire/export` with `{"intake_id": "<id>"}` writes them
 again, as does `python3 -m core.devdb export --data DIR`.
+
+`POST /api/grimoire/inbox` is registered once, in `core.grimoire_inbox`.
+After the note is stored, the handler imports `core.scroll_suggest` if
+that module is present and returns
+`core.scroll_suggest.with_suggestions(bundle, text, context)`. `bundle`
+is the stored `{notes, tasks}` response, `text` is the stored note
+text, and `context` is `{intake_id, note_id, notes}`. If the module
+cannot be imported, the response stays `{notes, tasks}`. `WOS_AI=off`
+does not change this call. The suggestion module decides what to do
+when AI is off.
+
+## Commitments and the week template
+
+The intake may include `commitments` and `week_template`. A commitment
+is `{id, title, kind, when_text, rrule, start_time, end_time, date, by}`.
+`kind` is `work`, `chore`, `workout`, `social`, `birthday`, or `other`.
+`when_text` is kept verbatim. A `rrule`, `start_time`, `end_time`, or
+`date` the client sends is stored as sent. `when_text` is parsed only
+to fill a field the client left out. Known patterns are `weekdays 8-3`,
+`8am-3pm weekdays`, `every Sat`, `Saturdays 10-12`,
+`gym Mon Wed Fri 5-6pm`, and `Mom's birthday March 4`. When the client
+does not send `rrule` and the text does not match, `rrule` is null and
+`unparsed` is true. Nothing is guessed.
+
+`week_template` is `mon` through `sun`, each a list of
+`{start, end, label, kind, by}` in `HH:MM`. `waking_window` defaults to
+`07:00`–`22:00`. `computed_free_hours_per_week` is the waking week minus
+the template and weekly commitments. Yearly dates do not reduce it.
+`free_hours_per_week` is the client's number, stored as sent, or null
+when they did not set one. Planning reads `free_hours_per_week` first,
+then `computed_free_hours_per_week`, then `hours_per_week`.
+`free_days` is a list of `YYYY-MM-DD` dates the scheduler keeps clear
+of task blocks.
+
+`resolution` is `minute`, `hour`, `day`, `week`, `month`, or null.
+Null means unset and is what the store keeps. A read uses `hour` only
+when the stored value is null, and does not write `hour` back. At
+`week` or `month`, each schedule block sets `start` and `end` to null
+and sets `bucket` to the ISO week (`2026-W23`) or `YYYY-MM`. At
+`minute`, `hour`, or `day`, a block keeps clock times on `start` and
+`end`. A commitment record keeps its own `start_time` and `end_time`.
+
+## Schedule
+
+`GET /api/schedule/day?date=YYYY-MM-DD&intake_id=` returns
+`{date, resolution, free, version, blocks}`. `free` is true when that
+date is in the intake's `free_days`. `version` is the intake version.
+`POST /api/schedule/day` with
+`{date, free: true|false, intake_id}` adds or removes that date and
+returns the same day object. A stale `base_version` is HTTP 409 and
+does not write. On a free day the schedule still shows commitments and
+the week template, and task rows move to the next day that is not free.
+`GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
+returns `{start, end, dates, resolution, free_days, version, blocks}`.
+`version` is the same intake version. A block is
+`{start, end, title, kind, task_id, steps}`. `steps` is
+`[{id, title, minutes, done, by, version}]`. Each step's `version` is
+that same intake version. At `week` or `month`, each block
+sets `start` and `end` to null and sets `bucket` to the ISO week
+(`2026-W23`) or `YYYY-MM`. At `minute`, `hour`, or `day`, a block keeps
+clock times on `start` and `end`. Commitments and the template are
+placed first. Task steps fill the free gaps. A wait is `status:
+"blocked"` and `reason` `"Waiting on X"`, and still has `wait: true`.
+A plan item sets `start_time` and `end_time` to null at `week` or
+`month` and sets `bucket` the same way. Finer resolutions keep those
+clock fields on the plan item.
+
+Each task and plan item may include `sprint`: `{start, end, days, hours}`
+from the first scheduled step through the goal. Steps keep `kind`,
+`wait_days`, and `plan_later`, and add `accepted` (default true).
+
+## Provenance
+
+`POST /api/llm_actions` with `{intake_id, target, field, after, by}`
+writes the field and stores `{id, at, target, field, before, after, by}`.
+`target` is `tasks/{id}`, `tasks/{id}/steps/{step_id}`, or
+`commitments/{id}`. The stored target is prefixed with the intake id.
+`GET /api/llm_actions?target=&intake_id=&limit=` returns
+`{actions, limit}` newest first. The default limit is 50. `target`
+matches the stored target or the path after the intake id. `intake_id`
+keeps one intake. Each listed action includes `intake_id`.
+`POST /api/llm_actions/{id}/undo` restores
+`before`. If the field is no longer `after`, the response is HTTP 409
+and nothing is written.
+
+`PATCH /api/tasks/{task_id}/steps/{step_id}` accepts `done`, `title`,
+`minutes`, `base_version`, `by`, `accepted`, `rejected`, and
+`intake_id`. Any subset of `done`, `title`, and `minutes` may be sent.
+Those three require `base_version`. Send the `version` from
+`GET /api/schedule/day` or `GET /api/schedule/week` (the response, or
+any step). That value is the intake version this PATCH compares
+against. A missing `base_version` is HTTP
+400. A stale `base_version` is HTTP 409 and does not write. A title
+change sets `by` to `human` unless the body sends `by` (`human`,
+`llm_written`, or `llm_formatted`). `by` alone updates the step's
+`by`. `accepted: false` or `rejected: true` sets `accepted` false and
+appends the normalized title to the parent's `rejected_steps`.
+`accepted: true` sets `accepted` true.
+`POST /api/tasks/{task_id}/steps/{step_id}/reject` rejects the step
+the same way.
+
+`POST /api/tasks/{task_id}/steps` adds steps and skips any whose
+normalized title is on that task's `rejected_steps`.
+A stale `base_version` is HTTP 409.
+
+## Budget
+
+`GET` and `PUT /api/budget/{id}` use
+`{savings_goals[{id, title, amount, currency, by_date, task_ref, by}], investment_goals, monthly_spending[{id, category, amount, currency, task_ref, by}], planned_purchases[{id, title, amount, currency, task_id, task_ref, by}], version}`.
+`by_date` is optional. `id` and `task_ref` are optional. `currency`
+defaults to `USD`. Amounts are integer minor units, the same unit as
+`core/ledger.py`. The first PUT omits `base_version`. A stale
+`base_version` is HTTP 409.
+
+`POST /api/budget/{id}/import-costs` with `{intake_id}` copies each
+task's `cost_items`. When a task has none, dollar amounts in `notes`
+or `cost_text` are parsed with the ledger scanner. A later import does
+not add the same task, title, and amount again.
+
+`GET /api/budget/{id}.md` is the master Markdown document: goals,
+monthly spending, planned purchases with the linked task title, and
+totals. Minor units are money in the row's currency: `12345` USD is
+`$123.45`. An unknown id is HTTP 404 `unknown budget`.

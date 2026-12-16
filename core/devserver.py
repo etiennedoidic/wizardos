@@ -17,6 +17,8 @@ static files and every route registered by:
 * habit log
 * intake (``GET`` and ``PUT /api/intake/{id}``)
 * plan generate, items, and item patch
+* schedule day, free day, and week
+* provenance, step rejection, and budget
 * grimoire inbox
 
 A literal path wins over a ``{param}`` path, so ``GET /api/plan/items``
@@ -185,15 +187,21 @@ class Config:
 def register_services(router: Router) -> None:
     """Register every dev API. Plan items are registered before plan export."""
 
+    from core.budget_api import register as register_budget
     from core.grimoire_inbox import register as register_inbox
     from core.habit_log import register as register_habit
     from core.intake_api import register as register_intake
     from core.ledger import register as register_ledger
     from core.plan_api import register as register_plan
     from core.plan_export import register as register_export
+    from core.provenance import register as register_provenance
+    from core.schedule_api import register as register_schedule
 
     register_intake(router)
     register_plan(router)
+    register_schedule(router)
+    register_provenance(router)
+    register_budget(router)
     register_inbox(router)
     register_ledger(router)
     register_habit(router)

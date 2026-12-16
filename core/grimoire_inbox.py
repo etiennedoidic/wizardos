@@ -13,8 +13,11 @@
 A Dump may name category ``Personal`` and list ``Chores``. Those names
 are stored like any other category and list.
 
-No model is called. ``WOS_AI=off`` changes nothing here. This module
-does not import another component's store except the shared dev
+No model is called from this module. ``WOS_AI=off`` changes nothing
+here. When ``core.scroll_suggest`` can be imported, ``POST`` passes the
+stored note bundle to ``core.scroll_suggest.with_suggestions`` and
+returns that result. This route is still registered only once. This
+module does not import another component's store except the shared dev
 database, and it does not listen on a port.
 """
 
@@ -93,9 +96,43 @@ def _handle_post(request: Any) -> tuple[int, dict[str, Any]] | dict[str, Any]:
     try:
         payload = request_json(request)
         with open_from_request(request) as db:
-            return (201, store_dumps(db, payload))
+            bundle = store_dumps(db, payload)
+        return (201, _attach_suggestions(bundle, payload))
     except DevDBError as exc:
         return error_body(exc)
+
+
+def _attach_suggestions(bundle: dict[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Call Peon 4 when ``core.scroll_suggest`` is on the path.
+
+    The import is deferred so this route stays the only registration of
+    ``POST /api/grimoire/inbox``. A missing module leaves the stored
+    bundle unchanged. ``with_suggestions`` receives the stored response,
+    the note text, and a small context. It is expected not to raise.
+    """
+
+    try:
+        import core.scroll_suggest as scroll_suggest
+    except ImportError:
+        return bundle
+    hook = getattr(scroll_suggest, "with_suggestions", None)
+    if not callable(hook):
+        return bundle
+    notes = [note for note in bundle.get("notes") or [] if isinstance(note, dict)]
+    text = "\n".join(note.get("text") or "" for note in notes if isinstance(note.get("text"), str))
+    if not text and isinstance(payload.get("text"), str):
+        text = payload["text"]
+    note_id = notes[0].get("id") if notes else None
+    intake_id = payload.get("intake_id") or payload.get("id")
+    context = {
+        "intake_id": intake_id.strip() if isinstance(intake_id, str) else None,
+        "note_id": note_id,
+        "notes": notes,
+    }
+    suggested = hook(bundle, text, context)
+    if not isinstance(suggested, dict):
+        return bundle
+    return suggested
 
 
 def _handle_export(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
