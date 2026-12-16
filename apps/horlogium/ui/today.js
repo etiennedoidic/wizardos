@@ -432,6 +432,13 @@
   }
 
   function shift(which) {
+    if (window.HorlogiumHome && window.HorlogiumPlan) {
+      var step = which === "next" ? 1 : -1;
+      var nextDay = HorlogiumPlan.addDays(HorlogiumPlan.selectedDate(), step);
+      history.replaceState(null, "", HorlogiumPlan.pageHref("today.html", HorlogiumPlan.iso(nextDay)));
+      HorlogiumHome.mountDay();
+      return;
+    }
     if (!view || !view[which]) return;
     if (window.HorlogiumPlan) {
       history.replaceState(null, "", HorlogiumPlan.pageHref("today.html", view[which]));
@@ -450,11 +457,21 @@
   prevButton.addEventListener("click", function () { shift("previous"); });
   nextButton.addEventListener("click", function () { shift("next"); });
   var profileButton = document.getElementById("profile-toggle") || modeButton;
-  if (profileButton) profileButton.addEventListener("click", function () {
-    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+  function afterProfile() {
     if (view) yearLink.href = yearHref(view.plan);
     if (itemSession) paintLanes();
-  });
+  }
+  if (profileButton && profileButton.tagName === "SELECT") {
+    profileButton.addEventListener("change", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.setProfile(profileButton.value);
+      afterProfile();
+    });
+  } else if (profileButton) {
+    profileButton.addEventListener("click", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+      afterProfile();
+    });
+  }
 
   if (window.HorlogiumLoad) {
     HorlogiumLoad.watchLayout(function () {
@@ -492,6 +509,7 @@
   if (pagePrev) pagePrev.addEventListener("click", function () { lanePage -= 1; if (itemSession) paintLanes(); });
   if (pageNext) pageNext.addEventListener("click", function () { lanePage += 1; if (itemSession) paintLanes(); });
 
-  if (window.HorlogiumPlan) loadItems();
+  if (window.HorlogiumHome) HorlogiumHome.mountDay();
+  else if (window.HorlogiumPlan) loadItems();
   else load();
 })();

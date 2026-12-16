@@ -30,33 +30,57 @@
   </script>
   <link rel="stylesheet" href="year.css">
   <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="skin-system6.css">
   <script src="config.js" defer></script>
   <script src="load.js" defer></script>
   <script src="plan.js" defer></script>
   <script src="edit.js" defer></script>
   <script src="board.js" defer></script>
+  <script src="home.js" defer></script>
 </head>
 <body>
-  <main class="sheet">
+  <header class="menubar">
+    <span class="menu-mark" aria-hidden="true"></span>
+    <b>Horlogium</b>
+    <span>File</span>
+    <details class="view-menu">
+      <summary>View</summary>
+      <div class="view-panel">
+        <label for="profile-toggle">Display</label>
+        <select id="profile-toggle">
+          <option value="">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="eink">E-ink</option>
+        </select>
+      </div>
+    </details>
+  </header>
+  <main class="sheet window">
+    <div class="titlebar">
+      <button type="button" class="close-box" aria-label="Close"></button>
+      <h1 id="plan-title" class="title-knockout">Year</h1>
+    </div>
     <header class="mast">
       <div class="mast-top">
         <div>
-          <p class="kicker">Horlogium</p>
-          <h1 id="plan-title">Year</h1>
           <p id="range" class="range"></p>
           <p id="sample" class="sample" hidden>Sample data</p>
           <p id="live" class="live" role="status" aria-live="polite"></p>
-          <p id="hint" class="hint">Space or Enter picks up the grip. Arrow keys move. Enter drops. Escape cancels.</p>
+          <p class="help-line">
+            <button type="button" class="help-toggle" aria-expanded="false" aria-controls="hint">?</button>
+            <span id="hint" class="hint" hidden>Space picks up. Arrows move. Enter drops. Esc cancels.</span>
+          </p>
           <p id="status" class="status">Loading the plan…</p>
           <p id="conflicts" class="conflicts"></p>
         </div>
-        <div class="tools">
+        <nav class="tools" aria-label="Horlogium">
           <a id="today-link" href="today.html">Day</a>
           <a id="week-link" href="week.html">Week</a>
+          <a href="year.html">Year</a>
+          <a id="review-link" href="review.html">Review</a>
           <button type="button" id="undo" disabled>Undo</button>
-          <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
           <button type="button" id="print-sheet">Print</button>
-        </div>
+        </nav>
       </div>
       <nav class="pager" aria-label="Pages">
         <button type="button" id="page-prev">Previous page</button>

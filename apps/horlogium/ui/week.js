@@ -34,6 +34,20 @@
     );
     document.title = "Horlogium — Week of " + HorlogiumPlan.formatDay(HorlogiumPlan.parseIso(current.from));
     HorlogiumBoard.renderLegend(document.getElementById("legend"), session.items);
+    if (window.HorlogiumHome) {
+      root.hidden = true;
+      var dayIsoHome = HorlogiumPlan.iso(current.day);
+      document.getElementById("day-link").href = HorlogiumPlan.pageHref("today.html", dayIsoHome);
+      document.getElementById("week-link").href = HorlogiumPlan.pageHref("week.html", dayIsoHome);
+      document.getElementById("year-link").href = HorlogiumPlan.pageHref("year.html", dayIsoHome);
+      var reviewHome = document.getElementById("review-link");
+      if (reviewHome) reviewHome.href = HorlogiumPlan.pageHref("review.html", dayIsoHome);
+      var sampleHome = document.getElementById("sample");
+      if (sampleHome && !sampleHome.hidden) return;
+      sampleHome.hidden = !session.sample;
+      if (session.sample) sampleHome.textContent = HorlogiumLoad.UNSAVED_LABEL;
+      return;
+    }
     var info = HorlogiumBoard.renderLanes(root, {
       items: session.items,
       days: HorlogiumPlan.eachIso(current.from, current.to),
@@ -116,10 +130,20 @@
   });
 
   var profileButton = document.getElementById("profile-toggle") || modeButton;
-  if (profileButton) profileButton.addEventListener("click", function () {
-    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+  function afterProfile() {
     if (session) paint();
-  });
+  }
+  if (profileButton && profileButton.tagName === "SELECT") {
+    profileButton.addEventListener("change", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.setProfile(profileButton.value);
+      afterProfile();
+    });
+  } else if (profileButton) {
+    profileButton.addEventListener("click", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+      afterProfile();
+    });
+  }
 
   if (window.HorlogiumLoad) {
     HorlogiumLoad.watchLayout(function () {
@@ -128,4 +152,5 @@
     HorlogiumLoad.syncProfileButton();
   }
   load();
+  if (window.HorlogiumHome) HorlogiumHome.mountWeek();
 })();

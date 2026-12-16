@@ -1203,6 +1203,8 @@
       link.href = HorlogiumPlan.pageHref("today.html", date);
       var week = document.getElementById("week-link");
       if (week) week.href = HorlogiumPlan.pageHref("week.html", date);
+      var review = document.getElementById("review-link");
+      if (review) review.href = HorlogiumPlan.pageHref("review.html", date);
       return;
     }
     if (params.get("plan")) kept.set("plan", params.get("plan"));
@@ -1370,11 +1372,21 @@
   });
 
   var profileButton = document.getElementById("profile-toggle") || document.getElementById("mode-toggle");
-  if (profileButton) profileButton.addEventListener("click", function () {
-    if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+  function afterProfile() {
     applyProfile();
     if (shownModel) paintBoard(shownModel);
-  });
+  }
+  if (profileButton && profileButton.tagName === "SELECT") {
+    profileButton.addEventListener("change", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.setProfile(profileButton.value);
+      afterProfile();
+    });
+  } else if (profileButton) {
+    profileButton.addEventListener("click", function () {
+      if (window.HorlogiumLoad) HorlogiumLoad.toggleProfile();
+      afterProfile();
+    });
+  }
 
   var pagePrev = document.getElementById("page-prev");
   var pageNext = document.getElementById("page-next");

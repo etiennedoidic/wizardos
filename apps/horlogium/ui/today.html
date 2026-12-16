@@ -30,31 +30,54 @@
   </script>
   <link rel="stylesheet" href="today.css">
   <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="skin-system6.css">
   <script src="config.js" defer></script>
   <script src="load.js" defer></script>
   <script src="plan.js" defer></script>
   <script src="edit.js" defer></script>
   <script src="board.js" defer></script>
+  <script src="home.js" defer></script>
 </head>
 <body>
-  <main class="sheet">
+  <header class="menubar">
+    <span class="menu-mark" aria-hidden="true"></span>
+    <b>Horlogium</b>
+    <span>File</span>
+    <details class="view-menu">
+      <summary>View</summary>
+      <div class="view-panel">
+        <label for="profile-toggle">Display</label>
+        <select id="profile-toggle">
+          <option value="">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="eink">E-ink</option>
+        </select>
+      </div>
+    </details>
+  </header>
+  <main class="sheet window">
+    <div class="titlebar">
+      <button type="button" class="close-box" aria-label="Close"></button>
+      <h1 class="title-knockout">Daily</h1>
+    </div>
     <header class="mast">
-      <p class="kicker">Horlogium</p>
-      <h1>Daily</h1>
       <p id="when" class="when"></p>
       <p id="promise" class="promise">Do today's list and the year stays on track.</p>
       <p id="sample" class="sample" hidden>Sample data. Checks on this page are not saved.</p>
       <p id="live" class="live" role="status" aria-live="polite"></p>
-      <p id="hint" class="hint">Space or Enter picks up the grip. Arrow keys move. Enter drops. Escape cancels.</p>
+      <p class="help-line">
+        <button type="button" class="help-toggle" aria-expanded="false" aria-controls="hint">?</button>
+        <span id="hint" class="hint" hidden>Space picks up. Arrows move. Enter drops. Esc cancels.</span>
+      </p>
       <p id="status" class="status" role="status">Loading today’s list…</p>
       <nav class="tools" aria-label="Horlogium">
         <a id="day-link" href="today.html">Day</a>
         <a id="week-link" href="week.html">Week</a>
         <a id="year-link" href="year.html">Year</a>
+        <a id="review-link" href="review.html">Review</a>
         <button type="button" id="prev-day">Previous</button>
         <button type="button" id="next-day">Next</button>
         <button type="button" id="undo" disabled>Undo</button>
-        <button type="button" id="profile-toggle" aria-pressed="false">Eink</button>
       </nav>
       <nav class="pager" aria-label="Pages">
         <button type="button" id="page-prev">Previous page</button>
@@ -63,6 +86,12 @@
       </nav>
       <ul id="legend" class="type-legend"></ul>
     </header>
+    <nav id="day-tools" class="day-tools" aria-label="Actions"></nav>
+    <p id="strip" class="strip"></p>
+    <div id="timeline" class="timeline" aria-label="Calendar"></div>
+    <section id="steps" class="steps" hidden></section>
+    <section id="todos" class="todos" aria-label="To do"></section>
+    <section id="agent-changes" class="agent-changes" hidden></section>
     <div id="lanes" class="board"></div>
     <ol id="list" class="tasks" hidden></ol>
   </main>

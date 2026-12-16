@@ -1,0 +1,94 @@
+{
+  "start": "2026-12-07",
+  "end": "2026-12-13",
+  "dates": [
+    "2026-12-07",
+    "2026-12-08",
+    "2026-12-09",
+    "2026-12-10",
+    "2026-12-11",
+    "2026-12-12",
+    "2026-12-13"
+  ],
+  "resolution": "hour",
+  "free_days": [],
+  "version": 1,
+  "blocks": [
+    {
+      "date": "2026-12-07",
+      "start": "09:00",
+      "end": "12:00",
+      "title": "Shop closed",
+      "kind": "other",
+      "task_id": 24,
+      "steps": [],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-09",
+      "start": "08:00",
+      "end": "11:00",
+      "title": "Oil the tools",
+      "kind": "chore",
+      "task_id": 45,
+      "steps": [
+        {"id": 451, "title": "Wipe the planes", "minutes": 40, "done": false, "version": 1, "by": "human"}
+      ],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-11",
+      "start": "07:00",
+      "end": "08:00",
+      "title": "Chores",
+      "kind": "chore",
+      "task_id": 12,
+      "steps": [
+        {"id": 121, "title": "Sweep the shop floor", "minutes": 20, "done": false, "version": 1, "by": "human"}
+      ],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-11",
+      "start": "08:00",
+      "end": "15:00",
+      "title": "Work",
+      "kind": "work",
+      "task_id": 1,
+      "steps": [],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-11",
+      "start": "15:00",
+      "end": "17:00",
+      "title": "Palmwizard",
+      "kind": "work",
+      "task_id": 8,
+      "steps": [],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-11",
+      "start": "17:00",
+      "end": null,
+      "title": "Workout",
+      "kind": "workout",
+      "task_id": 11,
+      "steps": [],
+      "by": "human"
+    },
+    {
+      "date": "2026-12-12",
+      "start": "10:00",
+      "end": "12:00",
+      "title": "Read the joinery book",
+      "kind": "work",
+      "task_id": 2,
+      "steps": [
+        {"id": 21, "title": "One chapter", "minutes": 40, "done": true, "version": 1, "by": "human"}
+      ],
+      "by": "human"
+    }
+  ]
+}

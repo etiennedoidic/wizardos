@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Horlogium review</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var profile = params.get("profile");
+      if (profile !== "phone" && profile !== "eink") profile = "";
+      if (!profile && params.get("mode") === "eink") profile = "eink";
+      var persist = profile !== "";
+      if (!profile) {
+        try { profile = localStorage.getItem("wos.profile") || ""; } catch (err) { profile = ""; }
+      }
+      if (profile === "phone" || profile === "eink") {
+        document.documentElement.setAttribute("data-profile", profile);
+        if (persist) {
+          try { localStorage.setItem("wos.profile", profile); } catch (err) { /* private window */ }
+        }
+      }
+      var layout = params.get("layout");
+      if (layout !== "print" && layout !== "desktop" && layout !== "mobile") {
+        layout = window.matchMedia("(max-width: 800px)").matches ? "mobile" : "desktop";
+      }
+      document.documentElement.setAttribute("data-layout", layout);
+    })();
+  </script>
+  <link rel="stylesheet" href="today.css">
+  <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="skin-system6.css">
+  <script src="config.js" defer></script>
+  <script src="load.js" defer></script>
+  <script src="plan.js" defer></script>
+  <script src="home.js" defer></script>
+</head>
+<body>
+  <header class="menubar">
+    <span class="menu-mark" aria-hidden="true"></span>
+    <b>Horlogium</b>
+    <span>File</span>
+    <details class="view-menu">
+      <summary>View</summary>
+      <div class="view-panel">
+        <label for="profile-toggle">Display</label>
+        <select id="profile-toggle">
+          <option value="">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="eink">E-ink</option>
+        </select>
+      </div>
+    </details>
+  </header>
+  <main class="sheet window">
+    <div class="titlebar">
+      <button type="button" class="close-box" aria-label="Close"></button>
+      <h1 class="title-knockout">Year plan review</h1>
+    </div>
+    <header class="mast">
+      <p id="when" class="when"></p>
+      <p id="free-line" class="free-line">0 of 28 free hours</p>
+      <p id="sample" class="sample" hidden>Sample data</p>
+      <p id="status" class="status" role="status">Loading the plan…</p>
+      <p class="quiet">Intake is once a year. Tasks are expanded here, and over the year, not back in intake.</p>
+      <nav class="tools" aria-label="Horlogium">
+        <a id="day-link" href="today.html">Day</a>
+        <a id="week-link" href="week.html">Week</a>
+        <a id="year-link" href="year.html">Year</a>
+        <a href="review.html">Review</a>
+      </nav>
+    </header>
+    <section id="next-months" class="next-months" aria-label="Next 3 months"></section>
+    <section id="review-list" class="review-list" aria-label="Tasks"></section>
+    <section id="agent-changes" class="agent-changes" hidden></section>
+  </main>
+  <div id="decide-shade" class="modal-shade" hidden>
+    <div id="decide" class="dialog" role="dialog" aria-modal="true" aria-labelledby="decide-title"></div>
+  </div>
+  <script src="review.js" defer></script>
+</body>
+</html>

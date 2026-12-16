@@ -1,0 +1,554 @@
+/* Classic Mac System Software 6, the default Horlogium skin.
+   No font files. Gray is a 1-bit checker. E-ink stays black and white. */
+
+:root {
+  --s6-face: Chicago, "ChicagoFLF", Charcoal, -apple-system, system-ui, sans-serif;
+  --s6-ink: #000;
+  --s6-paper: #fff;
+  --s6-rule: 1px solid #000;
+  --s6-shadow: 1px 1px 0 #000;
+  --s6-stripe: repeating-linear-gradient(#000, #000 1px, #fff 1px, #fff 3px);
+  --s6-dither:
+    linear-gradient(45deg, #000 25%, transparent 25%, transparent 75%, #000 75%),
+    linear-gradient(45deg, #000 25%, transparent 25%, transparent 75%, #000 75%);
+  --ink: #000;
+  --paper: #fff;
+  --line: #000;
+  --line-strong: #000;
+  --muted: #000;
+}
+
+html,
+body {
+  background-color: #fff;
+  background-image: var(--s6-dither);
+  background-size: 2px 2px;
+  background-position: 0 0, 1px 1px;
+  color: var(--s6-ink);
+  font-family: var(--s6-face);
+  font-weight: 700;
+}
+
+body {
+  margin: 0;
+  padding: 0 0 1.5rem;
+}
+
+button,
+input,
+select,
+textarea,
+a {
+  font-family: var(--s6-face);
+  font-weight: 700;
+  border-radius: 0;
+}
+
+.menubar {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 1.4rem;
+  padding: 0.15rem 0.45rem;
+  background: #fff;
+  border-bottom: var(--s6-rule);
+  font-family: var(--s6-face);
+  font-weight: 700;
+}
+
+.menu-mark {
+  width: 12px;
+  height: 12px;
+  border: var(--s6-rule);
+  background: #fff;
+  display: inline-block;
+}
+
+.window,
+.sheet,
+.detail,
+#decide {
+  background: var(--s6-paper);
+  border: var(--s6-rule);
+  box-shadow: var(--s6-shadow);
+  border-radius: 0;
+}
+
+.sheet {
+  width: min(1040px, calc(100% - 24px));
+  max-width: 1040px;
+  margin: 12px auto 24px;
+  padding: 0 0 0.8rem;
+  background: #fff;
+  background-image: none;
+}
+
+.titlebar {
+  height: 20px;
+  min-height: 20px;
+  max-height: 20px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+  background: var(--s6-stripe);
+  border-bottom: var(--s6-rule);
+  position: relative;
+  overflow: hidden;
+}
+
+.titlebar h1,
+.titlebar .title-knockout {
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0 8px;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #fff;
+  border: 0;
+  box-shadow: none;
+  font-family: var(--s6-face);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.mast,
+.kicker,
+.when,
+.promise,
+.range,
+.free-line,
+.quiet,
+.hint,
+.status,
+.sample,
+.live,
+.conflicts,
+.dayhead {
+  background: #fff;
+  background-image: none;
+}
+
+.mast {
+  border-bottom: 0;
+  padding: 0.55rem 0.7rem 0.35rem;
+}
+
+.close-box {
+  position: relative;
+  z-index: 1;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  padding: 0;
+  border: var(--s6-rule);
+  background: #fff;
+  box-shadow: none;
+  vertical-align: middle;
+}
+
+.sample {
+  border: var(--s6-rule);
+  background: #fff;
+  border-radius: 0;
+}
+
+.day-tools,
+.tools,
+.item-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.45rem 0.5rem;
+}
+
+.sheet .tools a,
+.sheet .tools button {
+  min-height: 1.7rem;
+  min-width: 0;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.85rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.day-tools button,
+.tools a,
+.tools button,
+.nudge,
+.open-steps,
+.step,
+.move-today,
+.undo-agent,
+.save-decision,
+.apply-decision,
+.skip-decision,
+.close-steps {
+  min-height: 1.6rem;
+  padding: 0.15rem 0.45rem;
+  border: var(--s6-rule);
+  background: #fff;
+  box-shadow: var(--s6-shadow);
+  border-radius: 0;
+  color: #000;
+  text-decoration: none;
+}
+
+.strip {
+  margin: 0.4rem 0.5rem;
+  padding: 0.25rem 0.4rem;
+  border: var(--s6-rule);
+  background: #fff;
+}
+
+.timeline,
+.week-schedule,
+.review-list,
+.todos,
+.steps,
+.next-months,
+.agent-changes {
+  margin: 0.4rem 0.5rem 0.8rem;
+  background: #fff;
+}
+
+.next-months {
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  padding: 0.15rem 0.15rem 0;
+}
+
+.block,
+.review-row,
+.week-day,
+.step-list li,
+.todos li,
+.agent-changes li,
+.next-months li {
+  border: var(--s6-rule);
+  background: #fff;
+  margin: 0 0 0.35rem;
+  padding: 0.35rem 0.45rem;
+  border-radius: 0;
+  list-style: none;
+}
+
+.block-when {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.timeline .block h3,
+.review-title {
+  margin: 0.1rem 0;
+}
+
+.step.is-done {
+  text-decoration: line-through;
+}
+
+.done-tag,
+.blocked,
+.provenance {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0 0.2rem;
+  border: var(--s6-rule);
+  background: #fff;
+  font-size: 0.75rem;
+  vertical-align: middle;
+}
+
+.waiting,
+.free-day,
+.empty-day,
+.quiet {
+  margin: 0.25rem 0;
+}
+
+.free-day {
+  border: var(--s6-rule);
+  padding: 0.6rem;
+  background: #fff;
+}
+
+.modal-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.28);
+  background-image: var(--s6-dither);
+  background-size: 2px 2px;
+  background-position: 0 0, 1px 1px;
+}
+
+.modal-shade[hidden] {
+  display: none;
+}
+
+.dialog {
+  width: min(26rem, calc(100vw - 3rem));
+  background: #fff;
+  border: 1px solid #000;
+  border-radius: 0;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px #000, 1px 1px 0 3px #000;
+}
+
+.dialog .window-body {
+  margin: 0;
+  padding: 0.7rem 0.75rem 0.8rem;
+  background: #fff;
+}
+
+.dialog .prompt,
+.dialog label,
+.dialog legend {
+  display: block;
+  margin: 0 0 0.35rem;
+  background: #fff;
+}
+
+.decision-input {
+  display: block;
+  width: calc(100% - 0.2rem);
+  min-height: 4.5rem;
+  margin: 0 0 0.6rem;
+  padding: 0.25rem 0.35rem;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  background: #fff;
+}
+
+.related {
+  display: block;
+  margin-top: 0.75rem;
+  padding: 0.45rem;
+  border: var(--s6-rule);
+  background: #fff;
+}
+
+.related label {
+  display: block;
+  margin: 0.15rem 0;
+}
+
+button.is-default {
+  border-radius: 6px;
+  border: 3px solid #000;
+  padding: 0.1rem 0.75rem;
+  box-shadow: none;
+}
+
+.estimate,
+.workload,
+.workload-unit {
+  margin: 0.45rem 0.45rem 0.45rem 0;
+}
+
+.field .estimate,
+.field .workload,
+.field .workload-unit {
+  margin: 0;
+}
+
+.decision-input,
+.estimate,
+.workload,
+.workload-unit {
+  border: var(--s6-rule);
+  background: #fff;
+  border-radius: 0;
+  font-family: var(--s6-face);
+  font-weight: 700;
+}
+
+.swatch,
+.bar,
+.mark,
+.detail {
+  border-radius: 0;
+}
+
+html[data-layout="desktop"] .timeline .block {
+  display: block;
+}
+
+.view-menu {
+  position: relative;
+}
+
+.view-menu summary {
+  cursor: pointer;
+  list-style: none;
+  background: #fff;
+}
+
+.view-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.view-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 6;
+  min-width: 11rem;
+  margin-top: 1px;
+  padding: 0.35rem 0.45rem;
+  background: #fff;
+  border: var(--s6-rule);
+  box-shadow: var(--s6-shadow);
+}
+
+.view-panel label,
+.view-panel select {
+  display: block;
+  width: 100%;
+  background: #fff;
+}
+
+.help-line {
+  margin: 0.35rem 0 0;
+  background: #fff;
+}
+
+.help-toggle {
+  min-width: 1.6rem;
+  min-height: 1.4rem;
+  padding: 0 0.35rem;
+  border: var(--s6-rule);
+  background: #fff;
+  box-shadow: var(--s6-shadow);
+}
+
+.hint {
+  margin: 0 0 0 0.35rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  margin: 0.15rem 0.3rem 0.15rem 0;
+  font-size: 0.75rem;
+  background: #fff;
+}
+
+.review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.3rem;
+}
+
+.grip {
+  min-width: 1.7rem;
+  min-height: 1.7rem;
+  padding: 0 0.3rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+html[data-profile="phone"] .sheet,
+html[data-layout="mobile"] .sheet {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  border-left: 0;
+  border-right: 0;
+  box-shadow: none;
+}
+
+html[data-profile="phone"] body,
+html[data-layout="mobile"] body {
+  background: #fff;
+  background-image: none;
+  padding: 0;
+}
+
+html[data-profile="phone"] .tools,
+html[data-layout="mobile"] .tools {
+  flex-wrap: wrap;
+}
+
+html[data-profile="phone"] .day-tools button,
+html[data-profile="phone"] .tools a,
+html[data-profile="phone"] .tools button,
+html[data-profile="phone"] .step,
+html[data-profile="phone"] .open-steps,
+html[data-profile="phone"] .nudge,
+html[data-layout="mobile"] .day-tools button,
+html[data-layout="mobile"] .step,
+html[data-layout="mobile"] .open-steps {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+html[data-layout="desktop"] #strip {
+  display: block;
+}
+
+html[data-profile="phone"] #strip,
+html[data-layout="mobile"] #strip {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+html[data-profile="phone"] #timeline > .block,
+html[data-layout="mobile"] #timeline > .block {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  align-items: center;
+  min-height: 3rem;
+}
+
+html[data-profile="phone"] .timeline,
+html[data-layout="mobile"] .timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+html[data-profile="eink"],
+html[data-profile="eink"] body {
+  background: #fff;
+  background-image: none;
+}
+
+html[data-profile="eink"] .window,
+html[data-profile="eink"] .sheet,
+html[data-profile="eink"] .block,
+html[data-profile="eink"] button,
+html[data-profile="eink"] .tools a,
+html[data-profile="eink"] .next-months {
+  box-shadow: none;
+  background: #fff;
+  color: #000;
+  max-height: none;
+  overflow: visible;
+}
+
+html[data-profile="eink"] .mast,
+html[data-profile="eink"] .window-title,
+html[data-profile="eink"] .menubar {
+  background: #fff;
+}
