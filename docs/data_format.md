@@ -382,9 +382,11 @@ template and weekly commitments. Planning uses that number instead of
 of task blocks.
 
 `resolution` is `minute`, `hour`, `day`, `week`, or `month`. The
-default is `hour`. At `week` or `month`, schedule and plan responses
-set `start_time` and `end_time` to null and set `bucket` to the ISO
-week or `YYYY-MM`.
+default is `hour`. At `week` or `month`, each schedule block sets
+`start` and `end` to null and sets `bucket` to the ISO week
+(`2026-W23`) or `YYYY-MM`. At `minute`, `hour`, or `day`, a block keeps
+clock times on `start` and `end`. A commitment record keeps its own
+`start_time` and `end_time`.
 
 ## Schedule
 
@@ -398,9 +400,15 @@ the week template, and task rows move to the next day that is not free.
 `GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
 returns `{start, end, dates, resolution, free_days, blocks}`. A block is
 `{start, end, title, kind, task_id, steps}`. `steps` is
-`[{id, title, minutes, done, by}]`. Commitments and the template are
+`[{id, title, minutes, done, by}]`. At `week` or `month`, each block
+sets `start` and `end` to null and sets `bucket` to the ISO week
+(`2026-W23`) or `YYYY-MM`. At `minute`, `hour`, or `day`, a block keeps
+clock times on `start` and `end`. Commitments and the template are
 placed first. Task steps fill the free gaps. A wait is `status:
 "blocked"` and `reason` `"Waiting on X"`, and still has `wait: true`.
+A plan item sets `start_time` and `end_time` to null at `week` or
+`month` and sets `bucket` the same way. Finer resolutions keep those
+clock fields on the plan item.
 
 Each task and plan item may include `sprint`: `{start, end, days, hours}`
 from the first scheduled step through the goal. Steps keep `kind`,
@@ -420,17 +428,21 @@ keeps one intake. Each listed action includes `intake_id`.
 `before`. If the field is no longer `after`, the response is HTTP 409
 and nothing is written.
 
-`PATCH /api/tasks/{task_id}/steps/{step_id}` accepts any subset of
-`{done, title, minutes}` plus `base_version`. A missing `base_version`
-on those fields is HTTP 400. A stale `base_version` is HTTP 409 and
-does not write. A title change sets `by` to `human` unless the body
-sends `by`. `accepted: false` or `rejected: true` still rejects the step.
+`PATCH /api/tasks/{task_id}/steps/{step_id}` accepts `done`, `title`,
+`minutes`, `base_version`, `by`, `accepted`, `rejected`, and
+`intake_id`. Any subset of `done`, `title`, and `minutes` may be sent.
+Those three require `base_version`. A missing `base_version` is HTTP
+400. A stale `base_version` is HTTP 409 and does not write. A title
+change sets `by` to `human` unless the body sends `by` (`human`,
+`llm_written`, or `llm_formatted`). `by` alone updates the step's
+`by`. `accepted: false` or `rejected: true` sets `accepted` false and
+appends the normalized title to the parent's `rejected_steps`.
+`accepted: true` sets `accepted` true.
+`POST /api/tasks/{task_id}/steps/{step_id}/reject` rejects the step
+the same way.
 
 `POST /api/tasks/{task_id}/steps` adds steps and skips any whose
 normalized title is on that task's `rejected_steps`.
-`POST /api/tasks/{task_id}/steps/{step_id}/reject` and
-`PATCH /api/tasks/{task_id}/steps/{step_id}` with `accepted: false`
-or `rejected: true` set `accepted` false and remember the title.
 A stale `base_version` is HTTP 409.
 
 ## Budget
