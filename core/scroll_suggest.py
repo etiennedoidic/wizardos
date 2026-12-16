@@ -10,20 +10,16 @@ the model.
 Each suggestion is ``{"kind", "label", "by", "payload"}``. ``kind`` is
 ``estimate``, ``pin``, ``seance``, ``append_note``, ``link_goal``, or
 ``calendar``. ``by`` on the suggestion is the provenance of ``label``.
-Text inside ``payload`` is ``{"text", "by"}``.
+Text inside ``payload`` is ``{"text", "by"}``. ``by`` is ``human``,
+``llm_written``, or ``llm_formatted``.
 
-``POST /api/grimoire/inbox/suggestions/apply`` performs the tapped
-suggestion. ``seance`` does not write a schedule; it returns the planning
-proposal from :func:`core.seance_agent.propose_fit`. The other kinds write
-and log an ``llm_action`` that ``POST /api/seance/actions/{id}/undo`` can
-reverse.
-
-This route is not on ``peon3/devdb``. That branch's
-``core.grimoire_inbox.store_dumps`` returns ``{"notes", "tasks"}`` and
-does not suggest. After the branches merge, call :func:`with_suggestions`
-from that handler instead of registering this route twice. The file store
-in :mod:`core.agent_store` is the stand-in for Peon #3's intake document
-until ``core.devdb`` is on the import path.
+``POST /api/grimoire/inbox`` is registered by ``core.grimoire_inbox``,
+which calls :func:`with_suggestions`. This module registers only
+``POST /api/grimoire/inbox/suggestions/apply``. ``seance`` does not write
+a schedule; it returns the planning proposal from
+:func:`core.seance_agent.propose_fit`. A text change is an ``llm_action``
+undone with ``POST /api/llm_actions/{id}/undo``. Calendar suggestions
+append intake ``commitments``.
 
 Heuristics, used when AI is off
 -------------------------------
@@ -49,7 +45,7 @@ from typing import Any
 
 from core.agent_store import (
     BY_FORMATTED,
-    BY_USER,
+    BY_HUMAN,
     BY_WRITTEN,
     PlanStore,
     express,
@@ -79,10 +75,7 @@ API_APPLY = "/api/grimoire/inbox/suggestions/apply"
 DEFAULT_SUGGEST_WAIT = 1.5
 KINDS = ("estimate", "pin", "seance", "append_note", "link_goal", "calendar")
 
-ROUTES = (
-    ("POST", API_INBOX, "post"),
-    ("POST", API_APPLY, "apply"),
-)
+ROUTES = (("POST", API_APPLY, "apply"),)
 
 SYSTEM = (
     "You suggest actions for one new WizardOS scroll. "
@@ -137,9 +130,9 @@ _STOP = frozenset("a an and as at be by for from in into is it of on or the this
 
 
 def register(router: Any) -> None:
-    """Mount inbox create and suggestion apply."""
+    """Mount suggestion apply. Inbox create stays on ``core.grimoire_inbox``."""
 
-    handlers = {"post": _handle_post, "apply": _handle_apply}
+    handlers = {"apply": _handle_apply}
     for method, pattern, name in ROUTES:
         router.add(method, pattern, handlers[name])
 
@@ -217,7 +210,7 @@ def create_scrolls(store: PlanStore, body: Mapping[str, Any], secret: str) -> di
         prior_notes = store.list_notes(intake_id)
         goals = store.list_goals(intake_id)
         note_id = item.get("id") if isinstance(item.get("id"), str) else None
-        note = store.add_note(intake_id, str(item.get("text") or ""), note_id=note_id, kind="Dump", by=BY_USER)
+        note = store.add_note(intake_id, str(item.get("text") or ""), note_id=note_id, kind="Dump", by=BY_HUMAN)
         linked = _store_item_tasks(store, intake_id, note["id"], item.get("tasks"))
         tasks.extend(linked)
         schedule = store.schedule(intake_id)
@@ -299,12 +292,12 @@ def _heuristic(text: str, context: dict[str, Any]) -> list[dict[str, Any]]:
             _suggestion(
                 "seance",
                 "Start a planning Seance to fit this into the budget and schedule",
-                {"text": text_field(text, BY_USER), "intent": "fit into budget and schedule"},
+                {"text": text_field(text, BY_HUMAN), "intent": "fit into budget and schedule"},
             )
         )
     if _is_todo(lowered):
         scope = "day" if ("today" in lowered or "this day" in lowered) and "week" not in lowered else "week"
-        titled = [text_field(item, BY_USER) for item in items]
+        titled = [text_field(item, BY_HUMAN) for item in items]
         where = "the day" if scope == "day" else "the week"
         suggestions.append(
             _suggestion(
@@ -328,7 +321,7 @@ def _heuristic(text: str, context: dict[str, Any]) -> list[dict[str, Any]]:
                 f"Append this to {_note_label(note)}",
                 {
                     "note_id": note["id"],
-                    "text": text_field(text, BY_USER),
+                    "text": text_field(text, BY_HUMAN),
                 },
             )
         )
@@ -340,8 +333,8 @@ def _heuristic(text: str, context: dict[str, Any]) -> list[dict[str, Any]]:
                 f"Link this to {goal['name']}",
                 {
                     "goal_id": goal["id"],
-                    "goal": text_field(str(goal["name"]), BY_USER),
-                    "titles": [text_field(item, BY_USER) for item in items],
+                    "goal": text_field(str(goal["name"]), BY_HUMAN),
+                    "titles": [text_field(item, BY_HUMAN) for item in items],
                 },
             )
         )
@@ -389,13 +382,13 @@ def _coerce_payload(
     if kind == "estimate":
         titles = _title_list(payload.get("tasks"), scroll)
         if not titles:
-            titles = [text_field(item, BY_USER) for item in _list_items(scroll)]
+            titles = [text_field(item, BY_HUMAN) for item in _list_items(scroll)]
         return {"tasks": titles, "scope": payload.get("scope") if payload.get("scope") in ("week", "day") else "week"}
     if kind == "pin":
         scope = payload.get("scope") if payload.get("scope") in ("week", "day") else "week"
         titles = _title_list(payload.get("titles") or payload.get("tasks"), scroll)
         if not titles:
-            titles = [text_field(item, BY_USER) for item in _list_items(scroll)]
+            titles = [text_field(item, BY_HUMAN) for item in _list_items(scroll)]
         return {"scope": scope, "titles": titles}
     if kind == "seance":
         raw = payload.get("text")
@@ -416,7 +409,7 @@ def _coerce_payload(
         titles = _title_list(payload.get("titles") or payload.get("tasks"), scroll)
         return {
             "goal_id": goal_id,
-            "goal": text_field(str(goal.get("name") or ""), BY_USER),
+            "goal": text_field(str(goal.get("name") or ""), BY_HUMAN),
             "titles": titles,
         }
     commitments = []
@@ -452,7 +445,7 @@ def _apply_estimate(store: PlanStore, intake_id: str, payload: Mapping[str, Any]
                     intake_id,
                     {
                         "title": text,
-                        "by": field_by(title, BY_USER),
+                        "by": field_by(title, BY_HUMAN),
                         "type": "work",
                         "est_minutes": round_minutes(_guess_minutes(text), resolution),
                         "minutes": round_minutes(_guess_minutes(text), resolution),
@@ -473,21 +466,7 @@ def _apply_estimate(store: PlanStore, intake_id: str, payload: Mapping[str, Any]
                     est_source="builtin",
                 )
             )
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "estimate",
-            "intake_id": intake_id,
-            "source": "builtin",
-            "before": {"tasks": before},
-            "after": {"tasks": created},
-            "undo": {
-                "delete_task_ids": [int(task["id"]) for task in created if task["id"] not in {int(item["id"]) for item in before}],
-                "restore_tasks": before,
-                "task_key": f"note:{note_id}" if note_id else "estimate",
-            },
-        }
-    )
+    action = {"id": None}
     return {
         "status": "applied",
         "kind": "estimate",
@@ -495,7 +474,7 @@ def _apply_estimate(store: PlanStore, intake_id: str, payload: Mapping[str, Any]
         "tasks": [
             {
                 "id": task["id"],
-                "title": text_field(str(task["title"]), str(task.get("by") or BY_USER)),
+                "title": text_field(str(task["title"]), str(task.get("by") or BY_HUMAN)),
                 "minutes": task.get("est_minutes"),
                 "display": express(int(task.get("est_minutes") or 0), resolution)["display"],
             }
@@ -529,10 +508,10 @@ def _apply_pin(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) -> 
                 intake_id,
                 {
                     "title": text,
-                    "by": field_by(title, BY_USER),
+                    "by": field_by(title, BY_HUMAN),
                     "type": "work",
                     "source_note": note_id,
-                    "est_source": "user",
+                    "est_source": "human",
                 },
             )
             fresh = True
@@ -541,7 +520,7 @@ def _apply_pin(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) -> 
             {
                 "task_id": task["id"],
                 "title": text,
-                "by": field_by(title, BY_USER),
+                "by": field_by(title, BY_HUMAN),
                 "type": "work",
                 "start": start,
                 "end": end,
@@ -553,21 +532,7 @@ def _apply_pin(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) -> 
             }
         )
     stored = store.add_plan_items(intake_id, items)
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "pin",
-            "intake_id": intake_id,
-            "source": "builtin",
-            "before": {},
-            "after": {"plan_items": stored, "tasks": created_tasks},
-            "undo": {
-                "delete_plan_item_ids": [int(item["id"]) for item in stored],
-                "delete_task_ids": [int(task["id"]) for task in created_tasks],
-                "task_key": f"note:{note_id}" if note_id else "pin",
-            },
-        }
-    )
+    action = {"id": None}
     return {
         "status": "applied",
         "kind": "pin",
@@ -589,25 +554,7 @@ def _apply_append(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) 
     addition = field_text(payload.get("text"))
     if not addition:
         raise AgentError("append_note text is empty", http_status=400, code="bad_request")
-    updated = store.append_note(intake_id, note_id, addition)
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "append_note",
-            "intake_id": intake_id,
-            "source": "builtin",
-            "before": {"note": before},
-            "after": {"note": updated},
-            "undo": {
-                "restore_note": {
-                    "id": note_id,
-                    "text": before.get("text") or "",
-                    "version": before.get("version") or 1,
-                },
-                "task_key": f"note:{note_id}",
-            },
-        }
-    )
+    updated, action = store.append_note(intake_id, note_id, addition)
     return {
         "status": "applied",
         "kind": "append_note",
@@ -615,7 +562,7 @@ def _apply_append(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) 
         "note": {
             "id": updated["id"],
             "version": updated["version"],
-            "text": text_field(str(updated["text"]), BY_USER),
+            "text": text_field(str(updated["text"]), BY_HUMAN),
         },
     }
 
@@ -629,7 +576,7 @@ def _apply_link(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) ->
         raise AgentError(f"goal {goal_id} was not found", http_status=404, code="not_found")
     titles = _payload_titles(payload.get("titles"))
     if not titles:
-        titles = [text_field(str(goal["name"]), BY_USER)]
+        titles = [text_field(str(goal["name"]), BY_HUMAN)]
     note_id = payload.get("note_id") if isinstance(payload.get("note_id"), str) else None
     created = []
     restored = []
@@ -642,7 +589,7 @@ def _apply_link(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) ->
                     intake_id,
                     {
                         "title": text,
-                        "by": field_by(title, BY_USER),
+                        "by": field_by(title, BY_HUMAN),
                         "type": "work",
                         "goal_id": goal_id,
                         "list_id": goal_id,
@@ -650,7 +597,7 @@ def _apply_link(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) ->
                         "category": goal.get("category"),
                         "list": goal.get("name"),
                         "source_note": note_id,
-                        "est_source": "user",
+                        "est_source": "human",
                     },
                 )
             )
@@ -667,32 +614,16 @@ def _apply_link(store: PlanStore, intake_id: str, payload: Mapping[str, Any]) ->
                     list=goal.get("name"),
                 )
             )
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "link_goal",
-            "intake_id": intake_id,
-            "source": "builtin",
-            "before": {"tasks": restored},
-            "after": {"tasks": created, "goal_id": goal_id},
-            "undo": {
-                "delete_task_ids": [
-                    int(task["id"]) for task in created if int(task["id"]) not in {int(item["id"]) for item in restored}
-                ],
-                "restore_tasks": restored,
-                "task_key": f"goal:{goal_id}",
-            },
-        }
-    )
+    action = {"id": None}
     return {
         "status": "applied",
         "kind": "link_goal",
         "action_id": action["id"],
-        "goal": text_field(str(goal["name"]), BY_USER),
+        "goal": text_field(str(goal["name"]), BY_HUMAN),
         "tasks": [
             {
                 "id": task["id"],
-                "title": text_field(str(task["title"]), str(task.get("by") or BY_USER)),
+                "title": text_field(str(task["title"]), str(task.get("by") or BY_HUMAN)),
                 "goal_id": goal_id,
             }
             for task in created
@@ -704,54 +635,52 @@ def _apply_calendar(store: PlanStore, intake_id: str, payload: Mapping[str, Any]
     raw_items = payload.get("commitments")
     if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, list) or not raw_items:
         raise AgentError("calendar suggestion has no commitments", http_status=400, code="bad_request")
-    note_id = payload.get("note_id") if isinstance(payload.get("note_id"), str) else None
     rows = []
-    for index, item in enumerate(raw_items, start=1):
+    dates = []
+    for item in raw_items:
         if not isinstance(item, Mapping):
             raise AgentError("commitment must be an object", http_status=400, code="bad_request")
         day = item.get("date")
         if not isinstance(day, str) or _parse_iso(day) is None:
             raise AgentError("commitment date must be YYYY-MM-DD", http_status=400, code="bad_request")
         title = field_text(item.get("title")) or field_text(item.get("name")) or "Birthday"
+        parsed = date.fromisoformat(day[:10])
+        month = (
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        )[parsed.month - 1]
+        when_text = f"{title} {month} {parsed.day}"
         rows.append(
             {
                 "title": title,
+                "kind": "birthday",
+                "when_text": when_text,
                 "by": field_by(item.get("title"), BY_FORMATTED),
-                "type": "work",
-                "start": day[:10],
-                "end": day[:10],
-                "hours": 0,
-                "rank": index,
-                "notes": "birthday",
-                "source_note": note_id,
             }
         )
-    stored = store.add_plan_items(intake_id, rows)
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "calendar",
-            "intake_id": intake_id,
-            "source": "builtin",
-            "before": {},
-            "after": {"plan_items": stored},
-            "undo": {
-                "delete_plan_item_ids": [int(item["id"]) for item in stored],
-                "task_key": f"note:{note_id}" if note_id else "calendar",
-            },
-        }
-    )
+        dates.append(day[:10])
+    stored = store.add_commitments(intake_id, rows)
     return {
         "status": "applied",
         "kind": "calendar",
-        "action_id": action["id"],
+        "action_id": None,
         "items": [
             {
                 "id": item["id"],
                 "title": text_field(str(item["title"]), str(item.get("by") or BY_FORMATTED)),
-                "date": item["start"],
+                "date": dates[index],
             }
-            for item in stored
+            for index, item in enumerate(stored)
         ],
     }
 
@@ -783,7 +712,7 @@ def _store_item_tasks(store: PlanStore, intake_id: str, note_id: str, raw: objec
                 intake_id,
                 {
                     "title": title,
-                    "by": BY_USER,
+                    "by": BY_HUMAN,
                     "type": item.get("type") or "work",
                     "source_note": note_id,
                     "goal_id": goal_id,
@@ -791,7 +720,7 @@ def _store_item_tasks(store: PlanStore, intake_id: str, note_id: str, raw: objec
                     "category_id": category_id,
                     "category": category,
                     "list": listed,
-                    "est_source": "user",
+                    "est_source": "human",
                 },
             )
         )
@@ -930,7 +859,7 @@ def _birthdays(text: str, year: int) -> list[dict[str, Any]]:
 
 def _commitment(name: str, day: str, scroll: str) -> dict[str, Any]:
     if name and name in scroll:
-        name_field = text_field(name, BY_USER)
+        name_field = text_field(name, BY_HUMAN)
     elif name:
         name_field = text_field(name, BY_FORMATTED)
     else:
@@ -1008,19 +937,19 @@ def _payload_titles(value: object) -> list[Any]:
     titles = []
     for item in value:
         if isinstance(item, str) and item.strip():
-            titles.append(text_field(item.strip(), BY_USER))
+            titles.append(text_field(item.strip(), BY_HUMAN))
         elif field_text(item):
-            by = field_by(item, BY_USER)
+            by = field_by(item, BY_HUMAN)
             titles.append(text_field(field_text(item), by))
     return titles
 
 
 def _stamp_scroll(text: str, scroll: str) -> dict[str, str]:
     if text and text in scroll:
-        return text_field(text, BY_USER)
+        return text_field(text, BY_HUMAN)
     if text and _norm(text) == _norm(scroll):
         return text_field(text, BY_FORMATTED)
-    return text_field(text, BY_WRITTEN if text not in scroll else BY_USER)
+    return text_field(text, BY_WRITTEN if text not in scroll else BY_HUMAN)
 
 
 def _norm(text: str) -> str:

@@ -1,47 +1,35 @@
-"""Plan store for Seance agent actions.
+"""Seance proposals, on top of Peon #3's dev database.
 
-Peon #3's dev database (``core.devdb``, branch ``peon3/devdb`` at
-``55a9bbb``, PR #27) is not on this branch, and ``peon3/schedule`` was
-not on the remote when this module was written. Callers talk to
-:class:`PlanStore`. :func:`open_store` uses a JSON file under
-``<data>/seance-agent/state.json``.
+Tasks, steps, notes, commitments, resolution, and the week template live
+in the intake document (``core.devdb``). Budgets live in
+``core.budget_api``. Applied text changes are ``llm_action`` rows in
+``core.provenance``. This module only keeps Seance proposals, which his
+tables do not store, under ``<data>/seance-agent/proposals.json``.
 
-When ``core.devdb.DevDB`` can be imported, the same object projects each
-intake into the ``wizardos/intake@1`` document Peon #3 already stores
-(tasks, notes, categories, plan items). Fine provenance
-(``user``, ``llm_written``, ``llm_formatted``) stays in this file.
-The projection writes Peon #3's coarser ``by`` (``human`` or ``agent``),
-because ``core.devdb`` rejects any other value today. ``llm_action``
-rows, rejected step titles, proposals, and ``resolution`` stay in this
-file until ``peon3/schedule`` has tables for them.
-
-Work-time units match the estimate spell on ``peon3/devdb``
-(``spells/estimate-task-duration``): a day is 8 hours and a week is
-7 of those days. A month is 4 such weeks. That month length is an
-assumption; the spell does not define one.
+``by`` is ``human``, ``llm_written``, or ``llm_formatted``. A day is 8
+work hours and a week is 7 of those days, matching the estimate spell.
+A month is 4 such weeks. The spell does not define a month.
 """
 
 from __future__ import annotations
 
 import json
-import logging
-import os
-import tempfile
-import threading
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core.seance_llm import AgentError, public_text
+from core.budget_api import _compile as compile_budget
+from core.budget_api import _import_costs, _read as read_budget
+from core.budget_api import _write as write_budget
+from core.devdb import DevDB, DevDBError, atomic_write_json
+from core.provenance import _append_action, _handle_add_steps, _handle_reject
+from core.schedule_api import planning_hours
+from core.seance_llm import AgentError
+from core.when_text import normalize_title
 
-LOG = logging.getLogger(__name__)
-
-SCHEMA = "wizardos/intake@1"
 RESOLUTIONS = ("minute", "hour", "day", "week", "month")
-DEFAULT_RESOLUTION = "minute"
+DEFAULT_RESOLUTION = "hour"
 
-# Work minutes. See the module docstring.
 UNIT_MINUTES = {
     "minute": 1,
     "hour": 60,
@@ -50,51 +38,10 @@ UNIT_MINUTES = {
     "month": 4 * 7 * 8 * 60,
 }
 
-BY_USER = "user"
+BY_HUMAN = "human"
 BY_WRITTEN = "llm_written"
 BY_FORMATTED = "llm_formatted"
-FINE_BY = (BY_USER, BY_WRITTEN, BY_FORMATTED)
-COARSE_BY = {
-    BY_USER: "human",
-    "human": "human",
-    BY_WRITTEN: "agent",
-    BY_FORMATTED: "agent",
-    "agent": "agent",
-}
-
-_locks_guard = threading.Lock()
-_locks: dict[str, threading.Lock] = {}
-
-
-def directory_lock(path: Path) -> threading.Lock:
-    key = str(path.resolve())
-    with _locks_guard:
-        lock = _locks.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _locks[key] = lock
-        return lock
-
-
-def now_stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def atomic_write(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+FINE_BY = (BY_HUMAN, BY_WRITTEN, BY_FORMATTED)
 
 
 def round_minutes(minutes: int, resolution: str) -> int:
@@ -142,422 +89,268 @@ def field_text(value: object) -> str:
     return ""
 
 
-def field_by(value: object, default: str = BY_USER) -> str:
+def field_by(value: object, default: str = BY_HUMAN) -> str:
     if isinstance(value, Mapping) and value.get("by") in FINE_BY:
         return str(value["by"])
     return default
 
 
-def coarse_by(value: object) -> str:
-    """Map fine provenance onto Peon #3's ``human`` / ``agent`` check."""
+class _Call:
+    """Request stand-in for Peon #3's handlers."""
 
-    if isinstance(value, str) and value in COARSE_BY:
-        return COARSE_BY[value]
-    return "human"
+    def __init__(self, data_dir: Path, params: dict[str, str], body: dict[str, Any]) -> None:
+        self.config = type("Config", (), {"data_dir": data_dir})()
+        self.params = params
+        self.body = json.dumps(body).encode("utf-8")
 
-
-def fine_by(value: object) -> str:
-    """Read the finest provenance a record carries.
-
-    ``user`` / ``llm_written`` / ``llm_formatted`` win. Peon #3's ``agent``
-    is treated as ``llm_written`` and ``human`` as ``user`` until
-    ``peon3/schedule`` stores the finer values.
-    """
-
-    if isinstance(value, Mapping):
-        for key in ("title_by", "text_by", "by"):
-            found = value.get(key)
-            if found in FINE_BY:
-                return str(found)
-        if value.get("by") == "agent":
-            return BY_WRITTEN
-        return BY_USER
-    if value in FINE_BY:
-        return str(value)
-    if value == "agent":
-        return BY_WRITTEN
-    return BY_USER
-
-
-def normalize_title(text: str) -> str:
-    chars: list[str] = []
-    for char in text.casefold():
-        chars.append(char if char.isalnum() or char.isspace() else " ")
-    return " ".join("".join(chars).split())
-
-
-def empty_intake(intake_id: str) -> dict[str, Any]:
-    return {
-        "schema": SCHEMA,
-        "id": intake_id,
-        "session": intake_id,
-        "version": 1,
-        "resolution": DEFAULT_RESOLUTION,
-        "start": None,
-        "hours_per_week": 20,
-        "blocked_dates": [],
-        "budget": {"amount": None, "currency": "USD"},
-        "categories": [],
-        "tasks": [],
-        "notes": [],
-        "plan_items": [],
-        "rejections": [],
-    }
-
-
-def project_intake(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a ``wizardos/intake@1`` body whose ``by`` values DevDB accepts.
-
-    Fine provenance is copied to ``title_by`` / ``text_by``. Current
-    ``core.devdb`` drops those keys. The sidecar file keeps them.
-    """
-
-    categories = []
-    for category in doc.get("categories") or []:
-        if not isinstance(category, Mapping):
-            continue
-        goals = []
-        lists = []
-        for goal in category.get("goals") or []:
-            if not isinstance(goal, Mapping):
-                continue
-            actor = coarse_by(fine_by(goal))
-            listed = {
-                "id": int(goal["id"]),
-                "name": str(goal.get("name") or ""),
-                "rank": int(goal.get("rank") or 1),
-                "by": actor,
-                "title_by": fine_by(goal),
-            }
-            lists.append(listed)
-            goals.append(dict(listed))
-        categories.append(
-            {
-                "id": int(category["id"]),
-                "name": str(category.get("name") or ""),
-                "rank": int(category.get("rank") or 1),
-                "plan": str(doc.get("id") or ""),
-                "by": coarse_by(fine_by(category)),
-                "title_by": fine_by(category),
-                "goals": goals,
-                "lists": lists,
-            }
-        )
-    tasks = []
-    for task in doc.get("tasks") or []:
-        if not isinstance(task, Mapping):
-            continue
-        actor = fine_by(task)
-        projected = {
-            "id": int(task["id"]),
-            "title": str(task.get("title") or ""),
-            "type": task.get("type") or "work",
-            "by": coarse_by(actor),
-            "title_by": actor,
-            "parent_id": task.get("parent_id"),
-            "category_id": task.get("category_id"),
-            "goal_id": task.get("goal_id"),
-            "list_id": task.get("list_id") if task.get("list_id") is not None else task.get("goal_id"),
-            "category": task.get("category"),
-            "list": task.get("list"),
-            "est_minutes": task.get("est_minutes"),
-            "minutes": task.get("minutes", task.get("est_minutes")),
-            "est_source": task.get("est_source"),
-            "sprint_days": task.get("sprint_days"),
-            "cost": task.get("cost", 0),
-            "notes": task.get("notes") if isinstance(task.get("notes"), str) else "",
-            "source_note": task.get("source_note"),
-            "refs": list(task.get("refs") or []),
-            "depends_on": list(task.get("depends_on") or []),
-        }
-        tasks.append(projected)
-    notes = []
-    for note in doc.get("notes") or []:
-        if not isinstance(note, Mapping):
-            continue
-        text = note.get("text")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        notes.append(
-            {
-                "id": str(note["id"]),
-                "version": int(note.get("version") or 1),
-                "kind": "Dump",
-                "text": text,
-                "by": coarse_by(fine_by(note)),
-                "text_by": fine_by(note),
-                "created": note.get("created"),
-            }
-        )
-    plan_items = []
-    for item in doc.get("plan_items") or []:
-        if not isinstance(item, Mapping):
-            continue
-        plan_items.append(_project_plan_item(doc, item))
-    body: dict[str, Any] = {
-        "schema": SCHEMA,
-        "id": doc.get("id"),
-        "by": "human",
-        "resolution": doc.get("resolution") if doc.get("resolution") in RESOLUTIONS else DEFAULT_RESOLUTION,
-        "categories": categories,
-        "tasks": tasks,
-        "notes": notes,
-        "plan_items": plan_items,
-        "hours_per_week": doc.get("hours_per_week") if doc.get("hours_per_week") is not None else 20,
-        "blocked_dates": list(doc.get("blocked_dates") or []),
-    }
-    if isinstance(doc.get("start"), str):
-        body["start"] = doc["start"]
-    return body
-
-
-def _project_plan_item(doc: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any]:
-    actor = fine_by(item)
-    return {
-        "id": int(item["id"]),
-        "version": int(item.get("version") or 1),
-        "intake_id": doc.get("id"),
-        "task_id": item.get("task_id"),
-        "title": str(item.get("title") or ""),
-        "type": item.get("type") or "work",
-        "start": item.get("start"),
-        "end": item.get("end"),
-        "hours": item.get("hours") if isinstance(item.get("hours"), (int, float)) else 0,
-        "done": bool(item.get("done")),
-        "rank": int(item.get("rank") or 1),
-        "notes": item.get("notes") if isinstance(item.get("notes"), str) else "",
-        "wait": bool(item.get("wait")),
-        "category": item.get("category") if isinstance(item.get("category"), str) else "",
-        "list": item.get("list") if isinstance(item.get("list"), str) else "",
-        "source_note": item.get("source_note"),
-        "refs": list(item.get("refs") or []),
-        "category_rank": int(item.get("category_rank") or 1),
-        "goal_rank": int(item.get("goal_rank") or 1),
-        "depends_on": list(item.get("depends_on") or []),
-        "by": coarse_by(actor),
-        "title_by": actor,
-        "cost": item.get("cost") if type(item.get("cost")) is int else 0,
-    }
-
-
-def import_intake(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Read a DevDB intake into the file shape, keeping the finest ``by``."""
-
-    intake_id = str(raw.get("id") or raw.get("session") or "intake")
-    doc = empty_intake(intake_id)
-    if raw.get("resolution") in RESOLUTIONS:
-        doc["resolution"] = raw["resolution"]
-    if isinstance(raw.get("start"), str):
-        doc["start"] = raw["start"]
-    hours = raw.get("hours_per_week")
-    if isinstance(hours, (int, float)) and not isinstance(hours, bool):
-        doc["hours_per_week"] = float(hours)
-    blocked = raw.get("blocked_dates")
-    if isinstance(blocked, list):
-        doc["blocked_dates"] = [item for item in blocked if isinstance(item, str)]
-    categories = []
-    for category in raw.get("categories") or []:
-        if not isinstance(category, Mapping):
-            continue
-        goals = []
-        source = category.get("lists") or category.get("goals") or []
-        for goal in source:
-            if isinstance(goal, str):
-                goals.append(
-                    {
-                        "id": len(goals) + 1,
-                        "name": goal,
-                        "rank": len(goals) + 1,
-                        "by": BY_USER,
-                    }
-                )
-                continue
-            if not isinstance(goal, Mapping) or not isinstance(goal.get("name"), str):
-                continue
-            goals.append(
-                {
-                    "id": int(goal.get("id") or len(goals) + 1),
-                    "name": goal["name"],
-                    "rank": int(goal.get("rank") or len(goals) + 1),
-                    "by": fine_by(goal),
-                }
-            )
-        categories.append(
-            {
-                "id": int(category.get("id") or len(categories) + 1),
-                "name": str(category.get("name") or ""),
-                "rank": int(category.get("rank") or len(categories) + 1),
-                "by": fine_by(category),
-                "goals": goals,
-            }
-        )
-    doc["categories"] = categories
-    tasks = []
-    for task in raw.get("tasks") or []:
-        if not isinstance(task, Mapping) or "id" not in task:
-            continue
-        copied = dict(task)
-        copied["by"] = fine_by(task)
-        tasks.append(copied)
-    doc["tasks"] = tasks
-    notes = []
-    for note in raw.get("notes") or []:
-        if not isinstance(note, Mapping) or not isinstance(note.get("text"), str):
-            continue
-        copied = dict(note)
-        copied["by"] = fine_by(note)
-        notes.append(copied)
-    doc["notes"] = notes
-    items = []
-    for item in raw.get("plan_items") or []:
-        if not isinstance(item, Mapping) or "id" not in item:
-            continue
-        copied = dict(item)
-        copied["by"] = fine_by(item)
-        items.append(copied)
-    doc["plan_items"] = items
-    doc["version"] = int(raw.get("version") or 1)
-    return doc
+    def json(self) -> dict[str, Any]:
+        return json.loads(self.body.decode("utf-8"))
 
 
 class PlanStore:
-    """File store plus an optional DevDB projection.
+    """DevDB intake plus the proposal file Seance still needs."""
 
-    The file is authoritative for fine provenance, rejections, proposals,
-    and ``llm_action`` rows. DevDB, when attached, receives the coarse
-    projection after each save. A projection error is logged and does not
-    undo the file write.
-    """
-
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path | str) -> None:
         self.data_dir = Path(data_dir)
-        self.path = self.data_dir / "seance-agent" / "state.json"
-        self._db: Any = None
+        self.db = DevDB.open(self.data_dir)
+        self._proposal_path = self.data_dir / "seance-agent" / "proposals.json"
 
-    def attach_devdb(self, db: Any) -> None:
-        """Project later saves through ``db.put_intake``."""
-
-        self._db = db
-
-    def _load(self) -> dict[str, Any]:
-        if not self.path.is_file():
-            return {
-                "intakes": {},
-                "actions": [],
-                "proposals": {},
-                "counters": {"task": 1, "note": 1, "item": 1, "action": 1, "goal": 1, "category": 1, "proposal": 1},
-            }
-        try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
-        payload.setdefault("intakes", {})
-        payload.setdefault("actions", [])
-        payload.setdefault("proposals", {})
-        payload.setdefault(
-            "counters",
-            {"task": 1, "note": 1, "item": 1, "action": 1, "goal": 1, "category": 1, "proposal": 1},
-        )
-        return payload
-
-    def _save(self, state: dict[str, Any]) -> None:
-        state.pop("_imported", None)
-        raw = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
-        atomic_write(self.path, raw)
-        self._project(state)
-
-    def _save_if_imported(self, state: dict[str, Any]) -> None:
-        if state.pop("_imported", False):
-            self._save(state)
-
-    def _project(self, state: Mapping[str, Any]) -> None:
-        db = self._db
-        if db is None:
-            return
-        try:
-            for intake_id, doc in (state.get("intakes") or {}).items():
-                if not isinstance(doc, Mapping):
-                    continue
-                projected = project_intake(doc)
-                current = db.get_intake(intake_id)
-                base = None if current is None else int(current.get("version") or 1)
-                db.put_intake(intake_id, projected, base)
-        except Exception as exc:
-            # The file write already succeeded. DevDB is a mirror.
-            LOG.error("devdb projection failed: %s", public_text(str(exc), ()))
-
-    def _mutate(self, fn) -> Any:
-        with directory_lock(self.path):
-            state = self._load()
-            result = fn(state)
-            self._save(state)
-            return result
-
-    def _intake(self, state: dict[str, Any], intake_id: str, *, create: bool) -> dict[str, Any] | None:
-        intakes = state["intakes"]
-        doc = intakes.get(intake_id)
-        if doc is None and self._db is not None:
-            try:
-                raw = self._db.get_intake(intake_id)
-            except Exception:
-                raw = None
-            if isinstance(raw, Mapping):
-                doc = import_intake(raw)
-                intakes[intake_id] = doc
-                state["_imported"] = True
-        if doc is None and create:
-            doc = empty_intake(intake_id)
-            intakes[intake_id] = doc
-        return doc
-
-    def ensure_intake(self, intake_id: str, **fields: Any) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            _apply_schedule(doc, fields)
-            return _public_schedule(doc)
-
-        return self._mutate(op)
-
-    def schedule(self, intake_id: str) -> dict[str, Any]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                doc = empty_intake(intake_id)
-            else:
-                self._save_if_imported(state)
-            return _public_schedule(doc)
-
-    def resolution(self, intake_id: str) -> str:
-        return str(self.schedule(intake_id)["resolution"])
-
-    def add_goal(
+    def ensure_intake(
         self,
         intake_id: str,
-        name: str,
         *,
-        category: str = "Personal",
-        rank: int = 1,
-        by: str = BY_USER,
+        start: str | None = None,
+        hours_per_week: float | None = None,
+        blocked_dates: list[str] | None = None,
+        resolution: str | None = None,
+        budget_amount: int | None = None,
     ) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            return _add_goal(state, doc, name, category=category, rank=rank, by=by)
+        self.db.ensure_intake(intake_id)
+        fields: dict[str, Any] = {}
+        if start is not None:
+            fields["start"] = start
+            fields["intake_date"] = start
+        if hours_per_week is not None:
+            fields["hours_per_week"] = hours_per_week
+        if blocked_dates is not None:
+            fields["blocked_dates"] = list(blocked_dates)
+        if resolution is not None:
+            fields["resolution"] = resolution
+        if fields:
+            self._put_fields(intake_id, fields)
+        if budget_amount is not None:
+            self.put_budget_cap(intake_id, budget_amount)
+        found = self.db.get_intake(intake_id)
+        if found is None:
+            raise AgentError(f"intake {intake_id} was not found", http_status=404, code="not_found")
+        return found
 
-        return self._mutate(op)
+    def put_budget_cap(self, intake_id: str, amount: int) -> dict[str, Any]:
+        """Store a savings goal of ``amount`` minor units. No second budget file format."""
 
-    def list_goals(self, intake_id: str) -> list[dict[str, Any]]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return []
-            self._save_if_imported(state)
-            return _list_goals(doc)
+        current = read_budget(self.db, intake_id)
+        version = 1 if current is None else int(current["version"]) + 1
+        payload = {
+            "savings_goals": [
+                {"title": "Plan", "amount": int(amount), "by_date": "2026-12-31", "by": BY_HUMAN}
+            ],
+            "investment_goals": [] if current is None else current.get("investment_goals") or [],
+            "monthly_spending": [] if current is None else current.get("monthly_spending") or [],
+            "planned_purchases": [] if current is None else current.get("planned_purchases") or [],
+        }
+        document = compile_budget(intake_id, payload, version)
+        write_budget(self.db, document)
+        return document
+
+    def import_task_costs(self, intake_id: str) -> int:
+        budget = read_budget(self.db, intake_id)
+        intake = self.db.get_intake(intake_id)
+        if budget is None or intake is None:
+            return 0
+        added = _import_costs(budget, intake)
+        if added:
+            budget["version"] = int(budget["version"]) + 1
+            write_budget(self.db, budget)
+        return added
+
+    def resolution(self, intake_id: str) -> str:
+        doc = self.db.get_intake(intake_id) or {}
+        found = doc.get("resolution")
+        if found in RESOLUTIONS:
+            return str(found)
+        return DEFAULT_RESOLUTION
+
+    def schedule(self, intake_id: str) -> dict[str, Any]:
+        doc = self.db.get_intake(intake_id) or {}
+        if doc.get("free_hours_per_week") is None and doc.get("hours_per_week") is None:
+            hours = 20
+        else:
+            hours = planning_hours(doc)
+        amount, remaining = _budget_amounts(read_budget(self.db, intake_id))
+        return {
+            "start": doc.get("start"),
+            "hours_per_week": hours,
+            "free_hours_per_week": doc.get("free_hours_per_week"),
+            "week_template": doc.get("week_template") or {},
+            "waking_window": doc.get("waking_window") or {"start": "07:00", "end": "22:00"},
+            "blocked_dates": list(doc.get("blocked_dates") or []),
+            "commitments": list(doc.get("commitments") or []),
+            "budget": {"amount": amount, "currency": "USD", "remaining": remaining},
+        }
+
+    def get_task(self, intake_id: str, task_id: int) -> dict[str, Any] | None:
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            return None
+        for task in doc.get("tasks") or []:
+            if isinstance(task, dict) and int(task.get("id") or 0) == int(task_id):
+                return task
+        return None
+
+    def list_tasks(self, intake_id: str) -> list[dict[str, Any]]:
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            return []
+        return [task for task in doc.get("tasks") or [] if isinstance(task, dict) and not task.get("parent_id")]
+
+    def child_steps(self, intake_id: str, parent_id: int) -> list[dict[str, Any]]:
+        """Accepted steps on ``parent_id``, as ``{id, title, minutes, by, accepted}``."""
+
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            return []
+        steps = []
+        for task in doc.get("tasks") or []:
+            if not isinstance(task, dict) or int(task.get("parent_id") or 0) != int(parent_id):
+                continue
+            if task.get("accepted") is False:
+                continue
+            minutes = task.get("minutes")
+            if type(minutes) is not int:
+                minutes = task.get("est_minutes") if type(task.get("est_minutes")) is int else 0
+            steps.append(
+                {
+                    "id": task["id"],
+                    "title": task.get("title") or "",
+                    "minutes": minutes,
+                    "by": task.get("by") or BY_HUMAN,
+                    "accepted": True,
+                }
+            )
+        return steps
+
+    def add_task(self, intake_id: str, raw: Mapping[str, Any]) -> dict[str, Any]:
+        self.db.ensure_intake(intake_id)
+        record = {
+            "title": field_text(raw.get("title")) or str(raw.get("title") or ""),
+            "by": raw.get("by") if raw.get("by") in FINE_BY else BY_HUMAN,
+            "type": raw.get("type") or "work",
+            "notes": raw.get("notes") if isinstance(raw.get("notes"), str) else "",
+        }
+        if raw.get("est_minutes") is not None:
+            record["est_minutes"] = int(raw["est_minutes"])
+            record["minutes"] = int(raw.get("minutes") or raw["est_minutes"])
+        if raw.get("cost_items"):
+            record["cost_items"] = list(raw["cost_items"])
+        if isinstance(raw.get("source_note"), str):
+            record["source_note"] = raw["source_note"]
+        category_id = raw.get("category_id") if type(raw.get("category_id")) is int else None
+        list_id = raw.get("goal_id") if type(raw.get("goal_id")) is int else None
+        if list_id is None and type(raw.get("list_id")) is int:
+            list_id = raw["list_id"]
+        before = {int(task["id"]) for task in (self.db.get_intake(intake_id) or {}).get("tasks") or []}
+        self.db.add_tasks(
+            intake_id,
+            [record],
+            category_id=category_id,
+            list_id=list_id,
+            source_note=record.get("source_note"),
+        )
+        doc = self.db.get_intake(intake_id) or {}
+        created = [task for task in doc.get("tasks") or [] if int(task["id"]) not in before]
+        if not created:
+            raise AgentError("task was not stored", http_status=500, code="internal_error")
+        return created[-1]
+
+    def patch_task(self, intake_id: str, task_id: int, **fields: Any) -> dict[str, Any]:
+        doc = self._require(intake_id)
+        task = next((item for item in doc.get("tasks") or [] if int(item.get("id") or 0) == int(task_id)), None)
+        if task is None:
+            raise AgentError(f"task {task_id} was not found", http_status=404, code="not_found")
+        for key, value in fields.items():
+            if value is None and key in {"goal_id", "list_id", "category_id"}:
+                task[key] = None
+            else:
+                task[key] = value
+        if "est_minutes" in fields and fields["est_minutes"] is not None:
+            task["minutes"] = fields.get("minutes", fields["est_minutes"])
+        saved = self.db.put_intake(intake_id, doc, doc.get("version"))
+        return next(item for item in saved["tasks"] if int(item["id"]) == int(task_id))
+
+    def add_steps(
+        self,
+        intake_id: str,
+        parent_id: int,
+        steps: list[dict[str, Any]],
+        *,
+        by: str,
+    ) -> list[dict[str, Any]]:
+        """``POST /api/tasks/{id}/steps``. Returns the new step records."""
+
+        before = {int(task["id"]) for task in (self._require(intake_id).get("tasks") or [])}
+        result = self._call(
+            _handle_add_steps,
+            {"task_id": str(parent_id)},
+            {"intake_id": intake_id, "by": by, "steps": steps},
+        )
+        if int(result.get("added") or 0) < 1:
+            raise AgentError("step was not stored", http_status=400, code="bad_request")
+        intake = result.get("intake") or self._require(intake_id)
+        return [task for task in intake.get("tasks") or [] if int(task["id"]) not in before]
+
+    def reject_step(self, intake_id: str, parent_id: int, step_id: int) -> dict[str, Any]:
+        """``POST /api/tasks/{id}/steps/{step_id}/reject``."""
+
+        return self._call(
+            _handle_reject,
+            {"task_id": str(parent_id), "step_id": str(step_id)},
+            {"intake_id": intake_id},
+        )
+
+    def rejections(self, intake_id: str, task_key: str) -> list[str]:
+        found: list[str] = []
+        for row in self._proposal_state().get("rejections") or []:
+            if row.get("intake_id") == intake_id and row.get("task_key") == task_key:
+                title = str(row.get("title") or "")
+                if title and title not in found:
+                    found.append(title)
+        if task_key.startswith("task:"):
+            task = self.get_task(intake_id, int(task_key.split(":", 1)[1]))
+            for title in (task or {}).get("rejected_steps") or []:
+                if title not in found:
+                    found.append(str(title))
+        return found
+
+    def add_rejections(self, intake_id: str, task_key: str, titles: list[str]) -> None:
+        state = self._proposal_state()
+        rows = state.setdefault("rejections", [])
+        known = {(row.get("intake_id"), row.get("task_key"), row.get("title")) for row in rows}
+        for title in titles:
+            if not title:
+                continue
+            key = (intake_id, task_key, title)
+            if key not in known:
+                rows.append({"intake_id": intake_id, "task_key": task_key, "title": title})
+                known.add(key)
+        self._write_proposals(state)
+        if task_key.startswith("task:"):
+            self._append_rejected(intake_id, int(task_key.split(":", 1)[1]), titles)
+
+    def list_notes(self, intake_id: str) -> list[dict[str, Any]]:
+        return self.db.list_notes(intake_id)
+
+    def get_note(self, note_id: str) -> dict[str, Any] | None:
+        return self.db.get_note(note_id)
 
     def add_note(
         self,
@@ -566,556 +359,231 @@ class PlanStore:
         *,
         note_id: str | None = None,
         kind: str = "Dump",
-        by: str = BY_USER,
+        by: str = BY_HUMAN,
     ) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            return _add_note(state, doc, text, note_id=note_id, kind=kind, by=by)
+        self.db.ensure_intake(intake_id)
+        if not note_id:
+            note_id = self.db.next_note_id(intake_id)
+        return self.db.add_note(note_id, intake_id=intake_id, kind=kind, text=text, by=by)
 
-        return self._mutate(op)
+    def append_note(self, intake_id: str, note_id: str, addition: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        doc = self._require(intake_id)
+        note = next((item for item in doc.get("notes") or [] if item.get("id") == note_id), None)
+        if note is None:
+            raise AgentError(f"note {note_id} was not found", http_status=404, code="not_found")
+        before = str(note.get("text") or "")
+        after = before.rstrip() + "\n" + addition.strip()
+        note["text"] = after
+        note["by"] = BY_HUMAN
+        note["version"] = int(note.get("version") or 1) + 1
+        saved = self.db.put_intake(intake_id, doc, doc.get("version"))
+        stored = next(item for item in saved["notes"] if item["id"] == note_id)
+        action = self.record_action(
+            intake_id,
+            f"notes/{note_id}",
+            "text",
+            before,
+            after,
+            BY_HUMAN,
+        )
+        stored["intake_id"] = intake_id
+        return stored, action
 
-    def append_note(self, intake_id: str, note_id: str, text: str) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                raise AgentError(f"note {note_id} was not found", http_status=404, code="not_found")
-            note = _find_note(doc, note_id)
-            if note is None:
-                raise AgentError(f"note {note_id} was not found", http_status=404, code="not_found")
-            note["text"] = note["text"].rstrip() + "\n\n" + text
-            note["version"] = int(note.get("version") or 1) + 1
-            return dict(note)
-
-        return self._mutate(op)
-
-    def list_notes(self, intake_id: str) -> list[dict[str, Any]]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return []
-            self._save_if_imported(state)
-            return [dict(note) for note in doc["notes"]]
-
-    def get_note(self, note_id: str) -> dict[str, Any] | None:
-        with directory_lock(self.path):
-            state = self._load()
-            for doc in state["intakes"].values():
-                found = _find_note(doc, note_id)
-                if found is not None:
-                    return dict(found)
-            if self._db is not None:
-                try:
-                    raw = self._db.get_note(note_id)
-                except Exception:
-                    raw = None
-                if isinstance(raw, Mapping):
-                    copied = dict(raw)
-                    copied["by"] = fine_by(raw)
-                    return copied
-            return None
-
-    def add_task(self, intake_id: str, task: Mapping[str, Any]) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            return _add_task(state, doc, task)
-
-        return self._mutate(op)
-
-    def get_task(self, intake_id: str, task_id: int) -> dict[str, Any] | None:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return None
-            self._save_if_imported(state)
-            found = _find_task(doc, task_id)
-            return dict(found) if found is not None else None
-
-    def list_tasks(self, intake_id: str) -> list[dict[str, Any]]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return []
-            self._save_if_imported(state)
-            return [dict(task) for task in doc["tasks"]]
-
-    def child_steps(self, intake_id: str, task_id: int) -> list[dict[str, Any]]:
-        return [
-            task
-            for task in self.list_tasks(intake_id)
-            if task.get("parent_id") == task_id
-        ]
-
-    def replace_tasks(self, intake_id: str, tasks: list[dict[str, Any]]) -> None:
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            doc["tasks"] = tasks
-            doc["version"] = int(doc.get("version") or 1) + 1
-
-        self._mutate(op)
-
-    def rejections(self, intake_id: str, task_key: str) -> list[str]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return []
-            self._save_if_imported(state)
-            return [
-                str(item["title"])
-                for item in doc["rejections"]
-                if str(item.get("task_key")) == task_key
-            ]
-
-    def add_rejections(self, intake_id: str, task_key: str, titles: list[str]) -> None:
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            have = {
-                normalize_title(str(item["title"]))
-                for item in doc["rejections"]
-                if str(item.get("task_key")) == task_key
-            }
-            for title in titles:
-                if normalize_title(title) in have:
+    def list_goals(self, intake_id: str) -> list[dict[str, Any]]:
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            return []
+        goals = []
+        for category in doc.get("categories") or []:
+            rows = list(category.get("lists") or []) or list(category.get("goals") or [])
+            for goal in rows:
+                if not isinstance(goal, dict) or goal.get("id") is None:
                     continue
-                doc["rejections"].append({"task_key": task_key, "title": title})
-                have.add(normalize_title(title))
-
-        self._mutate(op)
-
-    def remove_rejections(self, intake_id: str, task_key: str, titles: list[str]) -> None:
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return
-            banned = {normalize_title(title) for title in titles}
-            doc["rejections"] = [
-                item
-                for item in doc["rejections"]
-                if not (
-                    str(item.get("task_key")) == task_key
-                    and normalize_title(str(item.get("title") or "")) in banned
+                goals.append(
+                    {
+                        "id": int(goal["id"]),
+                        "name": goal.get("name") or "",
+                        "category": category.get("name") or "",
+                        "category_id": category.get("id"),
+                    }
                 )
-            ]
+        return goals
 
-        self._mutate(op)
+    def add_goal(self, intake_id: str, name: str, *, category: str = "Personal") -> dict[str, Any]:
+        self.db.ensure_intake(intake_id)
+        _category_id, list_id = self.db.ensure_list(intake_id, category, name)
+        goal = next(item for item in self.list_goals(intake_id) if int(item["id"]) == int(list_id))
+        return goal
 
     def add_plan_items(self, intake_id: str, items: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        def op(state: dict[str, Any]) -> list[dict[str, Any]]:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            stored = []
-            for item in items:
-                record = _plan_item(state, doc, item)
-                doc["plan_items"].append(record)
-                stored.append(dict(record))
-            doc["version"] = int(doc.get("version") or 1) + 1
-            return stored
-
-        return self._mutate(op)
-
-    def delete_plan_items(self, intake_id: str, ids: list[int]) -> None:
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return
-            banned = set(ids)
-            doc["plan_items"] = [item for item in doc["plan_items"] if int(item["id"]) not in banned]
-
-        self._mutate(op)
+        doc = self._require(intake_id)
+        existing = list(doc.get("plan_items") or [])
+        used = {int(item["id"]) for item in existing if item.get("id") is not None}
+        stored = []
+        for raw in items:
+            item_id = 1
+            while item_id in used:
+                item_id += 1
+            used.add(item_id)
+            row = dict(raw)
+            row["id"] = item_id
+            row.setdefault("version", 1)
+            stored.append(row)
+        doc["plan_items"] = existing + stored
+        saved = self.db.put_intake(intake_id, doc, doc.get("version"))
+        ids = {int(item["id"]) for item in stored}
+        return [item for item in saved.get("plan_items") or [] if int(item["id"]) in ids]
 
     def list_plan_items(self, intake_id: str) -> list[dict[str, Any]]:
-        with directory_lock(self.path):
-            state = self._load()
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return []
-            self._save_if_imported(state)
-            return [dict(item) for item in doc["plan_items"]]
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            return []
+        return list(doc.get("plan_items") or [])
+
+    def add_commitments(self, intake_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        doc = self._require(intake_id)
+        existing = [item for item in doc.get("commitments") or [] if isinstance(item, dict)]
+        doc["commitments"] = existing + rows
+        saved = self.db.put_intake(intake_id, doc, doc.get("version"))
+        prior = {int(item["id"]) for item in existing if item.get("id") is not None}
+        return [item for item in saved.get("commitments") or [] if int(item.get("id") or 0) not in prior]
+
+    def record_action(
+        self,
+        intake_id: str,
+        target: str,
+        field: str,
+        before: str,
+        after: str,
+        by: str,
+    ) -> dict[str, Any]:
+        """Append one ``llm_action``. The field is already ``after``."""
+
+        return _append_action(
+            self.db,
+            {
+                "target": f"{intake_id}/{target}",
+                "field": field,
+                "before": before,
+                "after": after,
+                "by": by if by in FINE_BY else BY_WRITTEN,
+            },
+        )
 
     def save_proposal(self, proposal: Mapping[str, Any]) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            record = dict(proposal)
-            proposal_id = record.get("id") or record.get("proposal_id")
-            if not isinstance(proposal_id, str) or not proposal_id:
-                raise AgentError("proposal id is missing", http_status=500, code="internal_error")
-            record["id"] = proposal_id
-            record["proposal_id"] = proposal_id
-            state["proposals"][proposal_id] = record
-            return record
-
-        return self._mutate(op)
+        state = self._proposal_state()
+        record = dict(proposal)
+        record["id"] = record.get("proposal_id") or record.get("id")
+        record["proposal_id"] = record["id"]
+        rows = [item for item in state.get("proposals") or [] if item.get("proposal_id") != record["id"]]
+        rows.append(record)
+        state["proposals"] = rows
+        self._write_proposals(state)
+        return record
 
     def get_proposal(self, proposal_id: str) -> dict[str, Any] | None:
-        with directory_lock(self.path):
-            state = self._load()
-            found = state["proposals"].get(proposal_id)
-            return dict(found) if isinstance(found, dict) else None
+        for item in self._proposal_state().get("proposals") or []:
+            if item.get("proposal_id") == proposal_id or item.get("id") == proposal_id:
+                return dict(item)
+        return None
 
     def mark_proposal(self, proposal_id: str, status: str) -> None:
-        def op(state: dict[str, Any]) -> None:
-            found = state["proposals"].get(proposal_id)
-            if isinstance(found, dict):
-                found["status"] = status
+        state = self._proposal_state()
+        for item in state.get("proposals") or []:
+            if item.get("proposal_id") == proposal_id:
+                item["status"] = status
+        self._write_proposals(state)
 
-        self._mutate(op)
+    def allocate(self, _kind: str, prefix: str) -> str:
+        state = self._proposal_state()
+        state["counter"] = int(state.get("counter") or 0) + 1
+        self._write_proposals(state)
+        return f"{prefix}-{state['counter']}"
 
-    def log_action(self, action: Mapping[str, Any]) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            record = dict(action)
-            if "id" not in record:
-                record["id"] = _next(state, "action", "act")
-            record.setdefault("kind", "llm_action")
-            record.setdefault("at", now_stamp())
-            record.setdefault("undone", False)
-            state["actions"].append(record)
-            return dict(record)
+    def _append_rejected(self, intake_id: str, task_id: int, titles: list[str]) -> None:
+        doc = self._require(intake_id)
+        task = next((item for item in doc.get("tasks") or [] if int(item.get("id") or 0) == task_id), None)
+        if task is None or task.get("parent_id"):
+            return
+        rejected = list(task.get("rejected_steps") or [])
+        for title in titles:
+            signature = normalize_title(title)
+            if signature and signature not in rejected:
+                rejected.append(signature)
+        task["rejected_steps"] = rejected
+        self.db.put_intake(intake_id, doc, doc.get("version"))
 
-        return self._mutate(op)
+    def _put_fields(self, intake_id: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+        doc = self._require(intake_id)
+        for key, value in fields.items():
+            doc[key] = value
+        return self.db.put_intake(intake_id, doc, doc.get("version"))
 
-    def get_action(self, action_id: str) -> dict[str, Any] | None:
-        with directory_lock(self.path):
-            state = self._load()
-            for action in state["actions"]:
-                if str(action.get("id")) == action_id:
-                    return dict(action)
-            return None
+    def _require(self, intake_id: str) -> dict[str, Any]:
+        doc = self.db.get_intake(intake_id)
+        if doc is None:
+            raise AgentError(f"intake {intake_id} was not found", http_status=404, code="not_found")
+        return doc
 
-    def mark_action_undone(self, action_id: str) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            for action in state["actions"]:
-                if str(action.get("id")) == action_id:
-                    action["undone"] = True
-                    return dict(action)
-            raise AgentError(f"action {action_id} was not found", http_status=404, code="not_found")
-
-        return self._mutate(op)
-
-    def patch_task(self, intake_id: str, task_id: int, **fields: Any) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                raise AgentError(f"task {task_id} was not found", http_status=404, code="not_found")
-            task = _find_task(doc, task_id)
-            if task is None:
-                raise AgentError(f"task {task_id} was not found", http_status=404, code="not_found")
-            for key, value in fields.items():
-                task[key] = value
-            return dict(task)
-
-        return self._mutate(op)
-
-    def delete_tasks(self, intake_id: str, ids: list[int]) -> None:
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                return
-            banned = {int(task_id) for task_id in ids}
-            doc["tasks"] = [task for task in doc["tasks"] if int(task["id"]) not in banned]
-
-        self._mutate(op)
-
-    def upsert_tasks(self, intake_id: str, tasks: list[Mapping[str, Any]]) -> None:
-        """Insert tasks by id, or replace the stored row when that id exists."""
-
-        def op(state: dict[str, Any]) -> None:
-            doc = self._intake(state, intake_id, create=True)
-            assert doc is not None
-            by_id = {int(task["id"]): task for task in doc["tasks"]}
-            ordered = list(doc["tasks"])
-            for task in tasks:
-                task_id = int(task["id"])
-                if task_id in by_id:
-                    by_id[task_id].clear()
-                    by_id[task_id].update(dict(task))
-                else:
-                    record = dict(task)
-                    ordered.append(record)
-                    by_id[task_id] = record
-            doc["tasks"] = ordered
-            highest = max((int(task["id"]) for task in ordered), default=0)
-            if int(state["counters"].get("task") or 1) <= highest:
-                state["counters"]["task"] = highest + 1
-
-        self._mutate(op)
-
-    def set_note_text(self, intake_id: str, note_id: str, text: str, *, version: int | None = None) -> dict[str, Any]:
-        def op(state: dict[str, Any]) -> dict[str, Any]:
-            doc = self._intake(state, intake_id, create=False)
-            if doc is None:
-                raise AgentError(f"note {note_id} was not found", http_status=404, code="not_found")
-            note = _find_note(doc, note_id)
-            if note is None:
-                raise AgentError(f"note {note_id} was not found", http_status=404, code="not_found")
-            note["text"] = text
-            note["version"] = int(version if version is not None else int(note.get("version") or 1))
-            return dict(note)
-
-        return self._mutate(op)
-
-    def allocate(self, kind: str, prefix: str) -> str:
-        def op(state: dict[str, Any]) -> str:
-            return _next(state, kind, prefix)
-
-        return self._mutate(op)
-
-
-def _next(state: dict[str, Any], kind: str, prefix: str) -> str:
-    counters = state["counters"]
-    number = int(counters.get(kind) or 1)
-    counters[kind] = number + 1
-    return f"{prefix}-{number}"
-
-
-def _apply_schedule(doc: dict[str, Any], fields: Mapping[str, Any]) -> None:
-    if "resolution" in fields and fields["resolution"] in RESOLUTIONS:
-        doc["resolution"] = fields["resolution"]
-    if "start" in fields and (fields["start"] is None or isinstance(fields["start"], str)):
-        doc["start"] = fields["start"]
-    if "hours_per_week" in fields and isinstance(fields["hours_per_week"], (int, float)):
-        doc["hours_per_week"] = float(fields["hours_per_week"])
-    if "blocked_dates" in fields and isinstance(fields["blocked_dates"], list):
-        doc["blocked_dates"] = [item for item in fields["blocked_dates"] if isinstance(item, str)]
-    if "budget_amount" in fields:
-        amount = fields["budget_amount"]
-        if amount is None or type(amount) is int:
-            doc["budget"]["amount"] = amount
-    if "budget_currency" in fields and isinstance(fields["budget_currency"], str):
-        doc["budget"]["currency"] = fields["budget_currency"]
-
-
-def _public_schedule(doc: Mapping[str, Any]) -> dict[str, Any]:
-    budget = doc.get("budget") if isinstance(doc.get("budget"), Mapping) else {}
-    resolution = doc.get("resolution") if doc.get("resolution") in RESOLUTIONS else DEFAULT_RESOLUTION
-    return {
-        "id": doc.get("id"),
-        "resolution": resolution,
-        "start": doc.get("start"),
-        "hours_per_week": doc.get("hours_per_week"),
-        "blocked_dates": list(doc.get("blocked_dates") or []),
-        "budget": {
-            "amount": budget.get("amount"),
-            "currency": budget.get("currency") or "USD",
-        },
-    }
-
-
-def _add_goal(
-    state: dict[str, Any],
-    doc: dict[str, Any],
-    name: str,
-    *,
-    category: str,
-    rank: int,
-    by: str,
-) -> dict[str, Any]:
-    cleaned = name.strip()
-    if not cleaned:
-        raise AgentError("goal name is empty", http_status=400, code="bad_request")
-    cat = next((item for item in doc["categories"] if item["name"] == category), None)
-    if cat is None:
-        cat = {
-            "id": int(_next(state, "category", "cat").split("-")[1]),
-            "name": category,
-            "rank": 1,
-            "by": BY_USER,
-            "goals": [],
-        }
-        doc["categories"].append(cat)
-    found = next((item for item in cat["goals"] if item["name"] == cleaned), None)
-    if found is not None:
-        return dict(found)
-    goal = {
-        "id": int(_next(state, "goal", "goal").split("-")[1]),
-        "name": cleaned,
-        "rank": rank if rank >= 1 else 1,
-        "by": by if by in FINE_BY else BY_USER,
-    }
-    cat["goals"].append(goal)
-    return dict(goal)
-
-
-def _list_goals(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
-    found = []
-    for category in doc.get("categories") or []:
-        for goal in category.get("goals") or []:
-            row = dict(goal)
-            row["category"] = category.get("name")
-            row["category_id"] = category.get("id")
-            found.append(row)
-    return found
-
-
-def _add_note(
-    state: dict[str, Any],
-    doc: dict[str, Any],
-    text: str,
-    *,
-    note_id: str | None,
-    kind: str,
-    by: str,
-) -> dict[str, Any]:
-    if not isinstance(text, str) or not text.strip():
-        raise AgentError("text is empty", http_status=400, code="bad_request")
-    if note_id is None:
-        note_id = _next(state, "note", "dump")
-    if any(note["id"] == note_id for note in doc["notes"]):
-        raise AgentError(f"note {note_id} already exists", http_status=409, code="conflict")
-    note = {
-        "id": note_id,
-        "version": 1,
-        "kind": kind or "Dump",
-        "text": text,
-        "by": by if by in FINE_BY else BY_USER,
-        "created": now_stamp(),
-        "intake_id": doc["id"],
-    }
-    doc["notes"].append(note)
-    doc["version"] = int(doc.get("version") or 1) + 1
-    return dict(note)
-
-
-def _find_note(doc: Mapping[str, Any], note_id: str) -> dict[str, Any] | None:
-    for note in doc.get("notes") or []:
-        if note.get("id") == note_id:
-            return note
-    return None
-
-
-def _add_task(state: dict[str, Any], doc: dict[str, Any], task: Mapping[str, Any]) -> dict[str, Any]:
-    title = field_text(task.get("title")) or field_text(task.get("name"))
-    if not title:
-        raise AgentError("title is empty", http_status=400, code="bad_request")
-    if task.get("id") is None:
-        task_id = int(_next(state, "task", "task").split("-")[1])
-    else:
-        task_id = int(task["id"])
-    if any(int(item["id"]) == task_id for item in doc["tasks"]):
-        raise AgentError(f"task {task_id} already exists", http_status=409, code="conflict")
-    actor = task.get("by") if task.get("by") in FINE_BY else field_by(task.get("title"), BY_USER)
-    record = {
-        "id": task_id,
-        "version": 1,
-        "title": title,
-        "type": task.get("type") or "work",
-        "by": actor,
-        "parent_id": task.get("parent_id"),
-        "category_id": task.get("category_id"),
-        "goal_id": task.get("goal_id"),
-        "list_id": task.get("list_id", task.get("goal_id")),
-        "category": task.get("category"),
-        "list": task.get("list"),
-        "est_minutes": task.get("est_minutes"),
-        "minutes": task.get("minutes", task.get("est_minutes")),
-        "est_source": task.get("est_source"),
-        "sprint_days": task.get("sprint_days"),
-        "cost": task.get("cost") if type(task.get("cost")) is int else 0,
-        "notes": task.get("notes") if isinstance(task.get("notes"), str) else "",
-        "source_note": task.get("source_note"),
-        "refs": list(task.get("refs") or []),
-        "depends_on": list(task.get("depends_on") or []),
-        "status": task.get("status") or "open",
-    }
-    doc["tasks"].append(record)
-    doc["version"] = int(doc.get("version") or 1) + 1
-    return dict(record)
-
-
-def _find_task(doc: Mapping[str, Any], task_id: int) -> dict[str, Any] | None:
-    for task in doc.get("tasks") or []:
-        if int(task.get("id")) == task_id:
-            return task
-    return None
-
-
-def _plan_item(state: dict[str, Any], doc: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any]:
-    if item.get("id") is None:
-        item_id = int(_next(state, "item", "item").split("-")[1])
-    else:
-        item_id = int(item["id"])
-    actor = item.get("by") if item.get("by") in FINE_BY else BY_WRITTEN
-    title = field_text(item.get("title")) or str(item.get("title") or "")
-    return {
-        "id": item_id,
-        "version": 1,
-        "intake_id": doc.get("id"),
-        "task_id": item.get("task_id"),
-        "title": title,
-        "type": item.get("type") or "work",
-        "start": item.get("start"),
-        "end": item.get("end"),
-        "hours": item.get("hours") if isinstance(item.get("hours"), (int, float)) else 0,
-        "done": False,
-        "rank": int(item.get("rank") or 1),
-        "notes": item.get("notes") if isinstance(item.get("notes"), str) else "",
-        "wait": False,
-        "category": item.get("category") if isinstance(item.get("category"), str) else "",
-        "list": item.get("list") if isinstance(item.get("list"), str) else "",
-        "source_note": item.get("source_note"),
-        "refs": list(item.get("refs") or []),
-        "category_rank": int(item.get("category_rank") or 1),
-        "goal_rank": int(item.get("goal_rank") or 1),
-        "depends_on": list(item.get("depends_on") or []),
-        "by": actor,
-        "cost": item.get("cost") if type(item.get("cost")) is int else 0,
-    }
-
-
-def open_store(data_dir: Path | None) -> PlanStore:
-    """Open the file store, and attach DevDB when that module is installed."""
-
-    if data_dir is None:
-        raw = os.environ.get("WOS_DATA", "").strip()
-        directory = Path(raw) if raw else Path.home() / "wos" / "data"
-    else:
-        directory = Path(data_dir)
-    store = PlanStore(directory)
-    try:
-        import core.devdb as devdb
-    except ImportError:
-        devdb = None
-    if devdb is not None and hasattr(devdb, "DevDB"):
+    def _call(self, handler: Any, params: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         try:
-            store.attach_devdb(devdb.DevDB.open(directory))
-        except Exception:
-            # DevDB is optional. The file store still serves this process.
-            pass
-    return store
+            result = handler(_Call(self.data_dir, params, body))
+        except DevDBError as exc:
+            raise AgentError(str(exc), http_status=exc.status, code=exc.code) from exc
+        if isinstance(result, tuple):
+            status, payload = result
+            message = payload.get("message") if isinstance(payload, dict) else "request failed"
+            raise AgentError(str(message), http_status=int(status), code="bad_request")
+        return result
+
+    def _proposal_state(self) -> dict[str, Any]:
+        path = self._proposal_path
+        if not path.is_file():
+            return {"counter": 0, "proposals": [], "rejections": []}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"counter": 0, "proposals": [], "rejections": []}
+        data.setdefault("counter", 0)
+        data.setdefault("proposals", [])
+        data.setdefault("rejections", [])
+        return data
+
+    def _write_proposals(self, state: dict[str, Any]) -> None:
+        atomic_write_json(self._proposal_path, state)
 
 
 def store_from_request(request: Any) -> PlanStore:
     config = getattr(request, "config", None)
     data_dir = getattr(config, "data_dir", None) if config is not None else None
-    return open_store(data_dir)
+    if data_dir is None:
+        raise AgentError("server config has no data_dir", http_status=500, code="internal_error")
+    return PlanStore(data_dir)
+
+
+def _budget_amounts(budget: dict[str, Any] | None) -> tuple[int | None, int | None]:
+    if not budget:
+        return None, None
+    goals = budget.get("savings_goals") or []
+    purchases = budget.get("planned_purchases") or []
+    if not goals and not purchases:
+        return None, None
+    cap = sum(int(item["amount"]) for item in goals if isinstance(item, dict) and type(item.get("amount")) is int)
+    spent = sum(int(item["amount"]) for item in purchases if isinstance(item, dict) and type(item.get("amount")) is int)
+    return cap, cap - spent
 
 
 __all__ = [
     "BY_FORMATTED",
-    "BY_USER",
+    "BY_HUMAN",
     "BY_WRITTEN",
-    "COARSE_BY",
     "DEFAULT_RESOLUTION",
     "FINE_BY",
-    "RESOLUTIONS",
-    "SCHEMA",
-    "UNIT_MINUTES",
     "PlanStore",
-    "coarse_by",
-    "empty_intake",
+    "RESOLUTIONS",
+    "UNIT_MINUTES",
     "express",
     "field_by",
     "field_text",
-    "fine_by",
-    "import_intake",
-    "normalize_title",
-    "open_store",
-    "project_intake",
     "round_minutes",
     "store_from_request",
     "text_field",

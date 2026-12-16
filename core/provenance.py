@@ -35,7 +35,7 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("PATCH", "/api/tasks/{task_id}/steps/{step_id}"),
     ("POST", "/api/tasks/{task_id}/steps/{step_id}/reject"),
 )
-_FIELDS = {"title", "notes", "when_text", "wait_text", "wait_for", "label"}
+_FIELDS = {"title", "notes", "when_text", "wait_text", "wait_for", "label", "text"}
 
 
 def register(router: Any) -> None:
@@ -279,6 +279,9 @@ def _owner(intake: dict[str, Any], target: str) -> dict[str, Any] | None:
         if step_id is None:
             return None
         return next((task for task in intake.get("tasks") or [] if int(task.get("id") or 0) == step_id), None)
+    if len(parts) == 2 and parts[0] == "notes":
+        note_id = parts[1]
+        return next((note for note in intake.get("notes") or [] if note.get("id") == note_id), None)
     if len(parts) == 2 and parts[0] == "commitments":
         commitment_id = int(parts[1]) if parts[1].isdigit() else None
         if commitment_id is None:

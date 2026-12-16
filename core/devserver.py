@@ -206,6 +206,15 @@ def register_services(router: Router) -> None:
     register_ledger(router)
     register_habit(router)
     register_export(router)
+    from core.scroll_suggest import register as register_suggest
+    from core.seance import register as register_seance
+    from core.seance_agent import register as register_agent
+    from core.seance_plan import register as register_year
+
+    register_agent(router)
+    register_suggest(router)
+    register_year(router)
+    register_seance(router)
 
 
 def build_router() -> Router:

@@ -93,9 +93,64 @@ def _handle_post(request: Any) -> tuple[int, dict[str, Any]] | dict[str, Any]:
     try:
         payload = request_json(request)
         with open_from_request(request) as db:
-            return (201, store_dumps(db, payload))
+            intake_id = payload.get("intake_id") or payload.get("id")
+            prior_notes: list[dict[str, Any]] = []
+            goals: list[dict[str, Any]] = []
+            year = 2026
+            if isinstance(intake_id, str) and intake_id.strip():
+                prior_notes = db.list_notes(intake_id.strip())
+                doc = db.get_intake(intake_id.strip()) or {}
+                goals = _goal_rows(doc)
+                start = doc.get("start")
+                if isinstance(start, str) and len(start) >= 4 and start[:4].isdigit():
+                    year = int(start[:4])
+            bundle = store_dumps(db, payload)
+        text = _scroll_text(payload)
+        context = {
+            "intake_id": intake_id.strip() if isinstance(intake_id, str) else "",
+            "note_id": (bundle.get("notes") or [{}])[-1].get("id") if bundle.get("notes") else None,
+            "notes": prior_notes,
+            "goals": goals,
+            "year": year,
+        }
+        from core.scroll_suggest import with_suggestions
+        from core.seance_llm import optional_key
+
+        return (201, with_suggestions(bundle, text, context, secret=optional_key()))
     except DevDBError as exc:
         return error_body(exc)
+
+
+def _scroll_text(payload: Mapping[str, Any]) -> str:
+    if isinstance(payload.get("text"), str):
+        return payload["text"]
+    items = payload.get("items")
+    if isinstance(items, list):
+        parts = []
+        for item in items:
+            if isinstance(item, Mapping) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _goal_rows(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    goals = []
+    for category in doc.get("categories") or []:
+        if not isinstance(category, Mapping):
+            continue
+        rows = list(category.get("lists") or []) or list(category.get("goals") or [])
+        for goal in rows:
+            if isinstance(goal, Mapping) and goal.get("id") is not None and isinstance(goal.get("name"), str):
+                goals.append(
+                    {
+                        "id": int(goal["id"]),
+                        "name": goal["name"],
+                        "category": category.get("name") or "",
+                        "category_id": category.get("id"),
+                    }
+                )
+    return goals
 
 
 def _handle_export(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:

@@ -12,7 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from core.agent_store import BY_USER, BY_WRITTEN, PlanStore, project_intake
+from core.agent_store import BY_HUMAN, BY_WRITTEN, PlanStore
+from core.provenance import register as register_provenance
 from core.seance_agent import (
     AI_FAILED_NOTICE,
     AI_OFF_NOTICE,
@@ -63,6 +64,7 @@ class AgentTest(unittest.TestCase):
         self.home = Path(self._home.name)
         self.router = _FakeRouter()
         register(self.router)
+        register_provenance(self.router)
         self.config = _Config(self.data)
         self.urlopen = mock.Mock(side_effect=AssertionError("network is disabled"))
         self._patches = [
@@ -108,7 +110,7 @@ class StepsHeuristicTest(AgentTest):
         self.assertEqual(payload["resolution"], "minute")
         titles = [step["title"]["text"] for step in payload["steps"]]
         self.assertEqual(titles, ["Wash windows", "fold towels"])
-        self.assertTrue(all(step["title"]["by"] == BY_USER for step in payload["steps"]))
+        self.assertTrue(all(step["title"]["by"] == BY_HUMAN for step in payload["steps"]))
         self.urlopen.assert_not_called()
 
         status, single = self.post(
@@ -117,7 +119,7 @@ class StepsHeuristicTest(AgentTest):
         )
         self.assertEqual(status, 200)
         self.assertEqual(len(single["steps"]), 1)
-        self.assertEqual(single["steps"][0]["title"], {"text": "Plan the garden", "by": BY_USER})
+        self.assertEqual(single["steps"][0]["title"], {"text": "Plan the garden", "by": BY_HUMAN})
         self.assertGreater(single["sprint"]["minutes"], 0)
         self.assertIn("display", single["sprint"])
         self.assertEqual(single["sprint"]["display"]["by"], BY_WRITTEN)
@@ -175,7 +177,7 @@ class StepsReviewTest(AgentTest):
         self.assertEqual(status, 200)
         self.assertEqual(applied["status"], "applied")
         self.assertEqual(len(applied["steps"]), 2)
-        self.assertEqual(applied["steps"][1]["title"], {"text": "Fold the towels", "by": BY_USER})
+        self.assertEqual(applied["steps"][1]["title"], {"text": "Fold the towels", "by": BY_HUMAN})
         self.assertEqual(applied["steps"][1]["minutes"], 45)
         self.assertEqual([item["text"] for item in applied["rejected"]], ["oil the hinges"])
         store = self.store()
@@ -191,12 +193,13 @@ class StepsReviewTest(AgentTest):
         self.assertNotIn("oil the hinges", [step["title"]["text"] for step in again["steps"]])
         self.assertIn("oil the hinges", again["excluded"])
 
-        status, undone = self.post(f"/api/seance/actions/{applied['action_id']}/undo", {})
+        status, undone = self.post(f"/api/llm_actions/{applied['action_id']}/undo", {})
         self.assertEqual(status, 200)
-        self.assertEqual(undone["status"], "undone")
-        self.assertEqual(store.child_steps("year-2026", applied["task_id"]), [])
-        self.assertEqual(store.rejections("year-2026", f"task:{applied['task_id']}"), [])
-        status, second = self.post(f"/api/seance/actions/{applied['action_id']}/undo", {})
+        titles = [step["title"] for step in store.child_steps("year-2026", applied["task_id"])]
+        self.assertIn("fold towels", titles)
+        self.assertNotIn("Fold the towels", titles)
+        self.assertIn("oil the hinges", store.rejections("year-2026", f"task:{applied['task_id']}"))
+        status, second = self.post(f"/api/llm_actions/{applied['action_id']}/undo", {})
         self.assertEqual(status, 409)
 
         status, conflict = self.post(
@@ -225,7 +228,7 @@ class StepsModelTest(AgentTest):
 
         self.urlopen.side_effect = urlopen
         store = self.store()
-        task = store.add_task("year-2026", {"title": "Grow basil", "by": BY_USER})
+        task = store.add_task("year-2026", {"title": "Grow basil", "by": BY_HUMAN})
         store.add_rejections("year-2026", f"task:{task['id']}", ["Buy a greenhouse"])
         status, payload = self.post(
             API_STEPS,
@@ -293,13 +296,13 @@ class FitTest(AgentTest):
         self.assertEqual(payload["notice"], AI_OFF_NOTICE)
         self.assertEqual(payload["items"][0]["start"], "2026-06-02")
         self.assertEqual(payload["items"][0]["fits"], True)
-        self.assertEqual(payload["items"][0]["title"]["by"], BY_USER)
+        self.assertEqual(payload["items"][0]["title"]["by"], BY_HUMAN)
         self.assertEqual(payload["items"][1]["start"], "2026-06-02")
         self.assertGreater(payload["items"][1]["end"], payload["items"][1]["start"])
         self.urlopen.assert_not_called()
 
         saturday = place_tasks(
-            [{"key": "item-1", "title": {"text": "Swim", "by": BY_USER}, "minutes": 60, "cost": 0}],
+            [{"key": "item-1", "title": {"text": "Swim", "by": BY_HUMAN}, "minutes": 60, "cost": 0}],
             schedule={"start": "2026-06-06", "hours_per_week": 20, "blocked_dates": [], "budget": {"amount": None}},
             resolution="minute",
         )
@@ -336,112 +339,50 @@ class FitTest(AgentTest):
         store = self.store()
         self.assertEqual(len(store.list_plan_items("year-2026")), 1)
         self.assertEqual(store.rejections("year-2026", proposal["task_key"]), ["Expensive trip"])
-        status, undone = self.post(f"/api/seance/actions/{applied['action_id']}/undo", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(store.list_plan_items("year-2026"), [])
-        self.assertEqual(store.list_tasks("year-2026"), [])
-        self.assertEqual(store.rejections("year-2026", proposal["task_key"]), [])
+        self.assertEqual(len(store.list_tasks("year-2026")), 1)
+        again = self.post(
+            API_FIT,
+            {
+                "intake_id": "year-2026",
+                "tasks": [
+                    {"title": "Cheap chore", "minutes": 60, "cost": 40},
+                    {"title": "Expensive trip", "minutes": 60, "cost": 250},
+                ],
+            },
+        )[1]
+        self.assertIn("Expensive trip", again["excluded"])
 
 
-class ProjectionTest(unittest.TestCase):
-    def test_projection_uses_coarse_by_and_keeps_fine_provenance(self) -> None:
-        doc = {
-            "id": "year-2026",
-            "resolution": "hour",
-            "start": "2026-06-01",
-            "hours_per_week": 20,
-            "blocked_dates": [],
-            "categories": [
-                {
-                    "id": 1,
-                    "name": "Business",
-                    "rank": 1,
-                    "by": BY_USER,
-                    "goals": [{"id": 1, "name": "extra $1000 a year", "rank": 1, "by": BY_USER}],
-                }
-            ],
-            "tasks": [
-                {
-                    "id": 2,
-                    "title": "Sow basil",
-                    "type": "work",
-                    "by": BY_WRITTEN,
-                    "parent_id": 1,
-                    "est_minutes": 60,
-                    "minutes": 60,
-                    "goal_id": 1,
-                    "list_id": 1,
-                    "cost": 0,
-                    "refs": [],
-                    "depends_on": [],
-                    "source_note": None,
-                    "notes": "",
-                }
-            ],
-            "notes": [
-                {"id": "dump-1", "version": 1, "kind": "Dump", "text": "Business ideas", "by": BY_USER}
-            ],
-            "plan_items": [],
-        }
-        projected = project_intake(doc)
-        self.assertEqual(projected["schema"], "wizardos/intake@1")
-        self.assertEqual(projected["by"], "human")
-        self.assertEqual(projected["tasks"][0]["by"], "agent")
-        self.assertEqual(projected["tasks"][0]["title_by"], BY_WRITTEN)
-        self.assertEqual(projected["tasks"][0]["parent_id"], 1)
-        self.assertEqual(projected["tasks"][0]["est_minutes"], 60)
-        self.assertEqual(projected["notes"][0]["by"], "human")
-        self.assertEqual(projected["notes"][0]["text_by"], BY_USER)
-        self.assertEqual(projected["categories"][0]["by"], "human")
-
-    def test_attach_devdb_receives_the_coarse_document(self) -> None:
+class IntakeModelTest(unittest.TestCase):
+    def test_steps_and_provenance_use_the_intake_document(self) -> None:
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-
-        class FakeDB:
-            def __init__(self) -> None:
-                self.saved: dict = {}
-
-            def get_intake(self, intake_id: str):
-                return self.saved.get(intake_id)
-
-            def put_intake(self, intake_id: str, document: dict, base_version: int | None):
-                self._check(document)
-                current = self.saved.get(intake_id)
-                if current is None:
-                    if base_version is not None:
-                        raise RuntimeError("new intake got a base_version")
-                    version = 1
-                else:
-                    if base_version != current["version"]:
-                        raise RuntimeError("stale base_version")
-                    version = current["version"] + 1
-                stored = dict(document)
-                stored["version"] = version
-                self.saved[intake_id] = stored
-                return stored
-
-            def _check(self, value) -> None:
-                if isinstance(value, dict):
-                    if "by" in value and value["by"] not in ("human", "agent"):
-                        raise RuntimeError(f"by must be human or agent, got {value['by']}")
-                    for item in value.values():
-                        self._check(item)
-                elif isinstance(value, list):
-                    for item in value:
-                        self._check(item)
-
-        db = FakeDB()
         store = PlanStore(Path(tmp.name))
-        store.attach_devdb(db)
-        store.add_task("year-2026", {"title": "Sow basil", "by": BY_WRITTEN, "est_minutes": 30, "minutes": 30})
-        saved = db.saved["year-2026"]
-        self.assertEqual(saved["tasks"][0]["by"], "agent")
-        self.assertEqual(saved["tasks"][0]["title_by"], BY_WRITTEN)
-        self.assertEqual(saved["version"], 1)
-        store.add_note("year-2026", "A scroll", note_id="dump-1")
-        self.assertEqual(db.saved["year-2026"]["version"], 2)
-        self.assertEqual(db.saved["year-2026"]["notes"][0]["by"], "human")
+        parent = store.add_task("year-2026", {"title": "Grow basil", "by": BY_HUMAN})
+        added = store.add_steps(
+            "year-2026",
+            int(parent["id"]),
+            [{"title": "Sow basil", "minutes": 60}],
+            by=BY_WRITTEN,
+        )
+        self.assertEqual(added[0]["by"], BY_WRITTEN)
+        self.assertNotIn("title_by", added[0])
+        self.assertNotIn("text_by", added[0])
+        steps = store.child_steps("year-2026", int(parent["id"]))
+        self.assertEqual(steps[0]["title"], "Sow basil")
+        self.assertEqual(steps[0]["minutes"], 60)
+        self.assertTrue(steps[0]["accepted"])
+        store.reject_step("year-2026", int(parent["id"]), int(added[0]["id"]))
+        parent = store.get_task("year-2026", int(parent["id"]))
+        assert parent is not None
+        self.assertIn("sow basil", parent["rejected_steps"])
+        self.assertEqual(store.child_steps("year-2026", int(parent["id"])), [])
+        saved = store.db.get_intake("year-2026")
+        assert saved is not None
+        self.assertEqual(saved["resolution"], "hour")
+        self.assertIn("week_template", saved)
+        self.assertIn("commitments", saved)
+        self.assertIn("free_hours_per_week", saved)
 
 
 class PlanningUiTest(unittest.TestCase):
@@ -454,7 +395,8 @@ class PlanningUiTest(unittest.TestCase):
         self.assertIn("/api/seance/fit/review", js)
         self.assertIn("/api/seance/steps", js)
         self.assertIn("/api/seance/steps/review", js)
-        self.assertIn("/api/seance/actions/", js)
+        self.assertIn("/api/llm_actions/", js)
+        self.assertNotIn("/api/seance/actions/", js)
         self.assertIn("Fitting this into the schedule.", js)
         self.assertNotIn("ANTHROPIC", js)
         self.assertNotIn("spinner", js.lower())

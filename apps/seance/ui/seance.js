@@ -804,7 +804,7 @@
     });
   }
 
-  /* Applied steps can be reversed with POST /api/seance/actions/{id}/undo. */
+  /* Applied text can be reversed with POST /api/llm_actions/{id}/undo. */
   function applySteps() {
     if (!stepProposal) return;
     clearError("steps-error");

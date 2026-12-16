@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from core.agent_store import PlanStore
+from core.grimoire_inbox import register as register_inbox
+from core.provenance import register as register_provenance
 from core.scroll_suggest import API_APPLY, API_INBOX, heuristic_suggestions, register
 from core.seance_agent import register as register_agent
 from core.seance_llm import MESSAGES_URL
@@ -54,8 +56,10 @@ class ScrollTest(unittest.TestCase):
         self.data = Path(self._tmp.name)
         self._home = TemporaryDirectory()
         self.router = _FakeRouter()
+        register_inbox(self.router)
         register(self.router)
         register_agent(self.router)
+        register_provenance(self.router)
         self.config = _Config(self.data)
         self.urlopen = mock.Mock(side_effect=AssertionError("network is disabled"))
         self._patches = [
@@ -112,7 +116,7 @@ class HeuristicExamplesTest(ScrollTest):
         estimate = next(item for item in suggestions if item["kind"] == "estimate")
         titles = [task["text"] for task in estimate["payload"]["tasks"]]
         self.assertEqual(titles, ["mend the gate", "stack firewood"])
-        self.assertTrue(all(task["by"] == "user" for task in estimate["payload"]["tasks"]))
+        self.assertTrue(all(task["by"] == "human" for task in estimate["payload"]["tasks"]))
         self.urlopen.assert_not_called()
 
     def test_summer_bucket_list_suggests_a_planning_seance(self) -> None:
@@ -121,7 +125,7 @@ class HeuristicExamplesTest(ScrollTest):
         seance = next(item for item in payload["suggestions"] if item["kind"] == "seance")
         self.assertIn("budget", seance["label"].casefold())
         self.assertIn("schedule", seance["label"].casefold())
-        self.assertEqual(seance["payload"]["text"]["by"], "user")
+        self.assertEqual(seance["payload"]["text"]["by"], "human")
         self.assertNotIn("estimate", self.kinds(payload["suggestions"]))
         self.urlopen.assert_not_called()
 
@@ -140,7 +144,7 @@ class HeuristicExamplesTest(ScrollTest):
         self.assertIn("link_goal", kinds)
         append = next(item for item in payload["suggestions"] if item["kind"] == "append_note")
         self.assertEqual(append["payload"]["note_id"], "business-ideas")
-        self.assertEqual(append["payload"]["text"]["by"], "user")
+        self.assertEqual(append["payload"]["text"]["by"], "human")
         link = next(item for item in payload["suggestions"] if item["kind"] == "link_goal")
         self.assertEqual(link["payload"]["goal_id"], store.list_goals("house")[0]["id"])
         self.assertEqual(link["payload"]["goal"]["text"], "extra $1000 a year")
@@ -156,7 +160,7 @@ class HeuristicExamplesTest(ScrollTest):
             [(item["name"]["text"], item["date"]) for item in commitments],
             [("Ada", "2026-03-03"), ("Bea", "2026-11-02"), ("Cio", "2026-06-14")],
         )
-        self.assertTrue(all(item["name"]["by"] == "user" for item in commitments))
+        self.assertTrue(all(item["name"]["by"] == "human" for item in commitments))
         self.assertTrue(all(item["title"]["by"] == "llm_formatted" for item in commitments))
         self.urlopen.assert_not_called()
 
@@ -178,15 +182,14 @@ class HeuristicApplyTest(ScrollTest):
         status, appended = self.post(API_APPLY, {"intake_id": "house", "suggestion": append})
         self.assertEqual(status, 200)
         self.assertIn("grow basil or loofah", store.get_note("business-ideas")["text"])
-        status, undone = self.post(f"/api/seance/actions/{appended['action_id']}/undo", {})
-        self.assertEqual(status, 200)
+        status, undone = self.post(f"/api/llm_actions/{appended['action_id']}/undo", {})
+        self.assertEqual(status, 200, undone)
         self.assertNotIn("grow basil", store.get_note("business-ideas")["text"])
 
         status, linked = self.post(API_APPLY, {"intake_id": "house", "suggestion": link})
         self.assertEqual(status, 200)
         self.assertTrue(all(task["goal_id"] == goal["id"] for task in linked["tasks"]))
-        self.post(f"/api/seance/actions/{linked['action_id']}/undo", {})
-        self.assertEqual(store.list_tasks("house"), [])
+        self.assertEqual(len(store.list_tasks("house")), len(linked["tasks"]))
 
         _, todo = self.inbox(TODO)
         estimate = next(item for item in todo["suggestions"] if item["kind"] == "estimate")
@@ -199,8 +202,6 @@ class HeuristicApplyTest(ScrollTest):
         self.assertEqual(status, 200)
         self.assertEqual(pinned["scope"], "week")
         self.assertEqual(len(pinned["items"]), 2)
-        self.post(f"/api/seance/actions/{pinned['action_id']}/undo", {})
-        self.post(f"/api/seance/actions/{estimated['action_id']}/undo", {})
 
         _, birthdays = self.inbox(BIRTHDAYS)
         calendar = next(item for item in birthdays["suggestions"] if item["kind"] == "calendar")
@@ -210,9 +211,9 @@ class HeuristicApplyTest(ScrollTest):
             [item["date"] for item in added["items"]],
             ["2026-03-03", "2026-11-02", "2026-06-14"],
         )
-        self.assertEqual(len(store.list_plan_items("house")), 3)
-        self.post(f"/api/seance/actions/{added['action_id']}/undo", {})
-        self.assertEqual(store.list_plan_items("house"), [])
+        commitments = store.schedule("house")["commitments"]
+        self.assertEqual(len(commitments), 3)
+        self.assertTrue(all(item["kind"] == "birthday" for item in commitments))
 
     def test_seance_suggestion_returns_a_planning_proposal(self) -> None:
         _, payload = self.inbox(BUCKET)

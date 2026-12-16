@@ -222,7 +222,8 @@ from core.tasks import TASK_TYPES, Store
 _SPELL_DIR = Path(__file__).resolve().parents[1] / "spells" / "estimate-task-duration"
 _SPELL_PATH = str(_SPELL_DIR)
 if _SPELL_PATH not in sys.path:
-    sys.path.insert(0, _SPELL_PATH)
+    # Append so this directory's tests package does not shadow the repo tests.
+    sys.path.append(_SPELL_PATH)
 
 from estimate_task_duration import HOURS_PER_DAY, estimate_task_duration  # noqa: E402
 

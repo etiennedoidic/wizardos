@@ -1,17 +1,19 @@
 """Step breakdown and the planning Seance.
 
 Both are proposals. Nothing is written until the person accepts, edits, or
-rejects each item. An applied change is an ``llm_action`` with an ``undo``
-recipe. ``POST /api/seance/actions/{id}/undo`` runs that recipe.
+rejects each item. Accepted steps are ``POST /api/tasks/{id}/steps``.
+Rejected steps are recorded with
+``POST /api/tasks/{id}/steps/{step_id}/reject``. A text edit is an
+``llm_action`` undone with ``POST /api/llm_actions/{id}/undo``.
 
 Text fields are ``{"text", "by"}``. ``by`` is ``llm_written`` for new text,
 ``llm_formatted`` when the text is a reshape of something the person wrote,
-and ``user`` for that original text.
+and ``human`` for that original text.
 
 Estimates are integer minutes, rounded to the intake's ``resolution``
 (``minute``, ``hour``, ``day``, ``week``, ``month``). A request may set
-``resolution`` for that call. The default, when the intake has none, is
-``minute``.
+``resolution`` for that call and it is stored on the intake. The intake
+default is ``hour``.
 
 ``WOS_AI=off``, a missing key, or any model failure uses the built-in
 split or placement. The handler still returns 200. The key follows
@@ -37,7 +39,7 @@ the reply.
       "kind": "steps",
       "intake_id": "year-2026",
       "task_id": 1,
-      "task": {"text": "Grow basil", "by": "user"},
+      "task": {"text": "Grow basil", "by": "human"},
       "source": "builtin",
       "notice": "AI is off; this proposal was made by the built-in planner",
       "model": "builtin",
@@ -54,7 +56,7 @@ the reply.
         {
           "key": "step-1",
           "order": 1,
-          "title": {"text": "Grow basil", "by": "user"},
+          "title": {"text": "Grow basil", "by": "human"},
           "minutes": 60,
           "display": {"text": "60 minutes", "by": "llm_written"},
           "status": "proposed"
@@ -102,14 +104,11 @@ still writes the plan item; the person is choosing to override.
 
 ``POST /api/seance/fit/review`` uses the same decision objects as steps.
 Applied rows are tasks plus plan items (``start``, ``end``, ``hours``).
-
-Undo
-----
-``POST /api/seance/actions/{id}/undo`` with an empty object. A second undo
-is HTTP 409. The stored ``llm_action`` keeps ``undo.delete_task_ids``,
-``undo.restore_tasks``, ``undo.delete_plan_item_ids``,
-``undo.restore_plan_items``, ``undo.restore_note``, and
-``undo.remove_rejections``.
+Accepted steps go through ``POST /api/tasks/{id}/steps``. A rejected step
+is added and then ``POST /api/tasks/{id}/steps/{step_id}/reject``, which
+records the title on ``rejected_steps``. Text edits are
+``POST /api/llm_actions`` and undone with
+``POST /api/llm_actions/{id}/undo``.
 """
 
 from __future__ import annotations
@@ -121,7 +120,7 @@ from typing import Any
 
 from core.agent_store import (
     BY_FORMATTED,
-    BY_USER,
+    BY_HUMAN,
     BY_WRITTEN,
     DEFAULT_RESOLUTION,
     RESOLUTIONS,
@@ -151,7 +150,6 @@ from core.seance_llm import (
 
 API_STEPS = "/api/seance/steps"
 API_FIT = "/api/seance/fit"
-API_UNDO = "/api/seance/actions/{id}/undo"
 
 AI_OFF_NOTICE = "AI is off; this proposal was made by the built-in planner"
 AI_FAILED_NOTICE = "The AI call failed; this proposal was made by the built-in planner"
@@ -179,7 +177,6 @@ ROUTES = (
     ("POST", API_STEPS + "/review", "steps_review"),
     ("POST", API_FIT, "fit"),
     ("POST", API_FIT + "/review", "fit_review"),
-    ("POST", API_UNDO, "undo"),
 )
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$")
@@ -188,14 +185,13 @@ _THEN = re.compile(r"\s+then\s+", re.IGNORECASE)
 
 
 def register(router: Any) -> None:
-    """Mount step breakdown, the planning Seance, and undo."""
+    """Mount step breakdown and the planning Seance."""
 
     handlers = {
         "steps": _handle_steps,
         "steps_review": _handle_steps_review,
         "fit": _handle_fit,
         "fit_review": _handle_fit_review,
-        "undo": _handle_undo,
     }
     for method, pattern, name in ROUTES:
         router.add(method, pattern, handlers[name])
@@ -219,7 +215,7 @@ def propose_steps(store: PlanStore, body: Mapping[str, Any], secret: str) -> dic
         "intake_id": intake_id,
         "task_id": parent.get("id"),
         "task_key": task_key,
-        "task": text_field(str(parent["title"]), BY_USER if parent.get("by", BY_USER) == BY_USER else str(parent.get("by"))),
+        "task": text_field(str(parent["title"]), BY_HUMAN if parent.get("by", BY_HUMAN) == BY_HUMAN else str(parent.get("by"))),
         "source": source,
         "notice": notice,
         "model": scrub(model, (secret,)),
@@ -240,107 +236,87 @@ def review_steps(store: PlanStore, body: Mapping[str, Any]) -> dict[str, Any]:
     accepted, rejected, skipped = _decide(proposal["steps"], body.get("decisions"), resolution)
     task_key = str(proposal["task_key"])
     parent_id = proposal.get("task_id")
-    before_steps = store.child_steps(intake_id, int(parent_id)) if type(parent_id) is int else []
-    before_parent = store.get_task(intake_id, int(parent_id)) if type(parent_id) is int else None
     if type(parent_id) is not int:
         created_parent = store.add_task(
             intake_id,
             {
                 "title": field_text(proposal["task"]),
-                "by": field_by(proposal["task"], BY_USER),
+                "by": field_by(proposal["task"], BY_HUMAN),
                 "type": "work",
-                "est_source": "user",
             },
         )
         parent_id = int(created_parent["id"])
-        before_parent = None
-    else:
-        created_parent = None
+    parent_id = int(parent_id)
     created: list[dict[str, Any]] = []
+    action_id = None
     for step in accepted:
-        created.append(
-            store.add_task(
-                intake_id,
-                {
-                    "title": field_text(step["title"]),
-                    "by": field_by(step["title"]),
-                    "type": "work",
-                    "parent_id": parent_id,
-                    "est_minutes": step["minutes"],
-                    "minutes": step["minutes"],
-                    "est_source": "agent:seance" if proposal["source"] == "ai" else "builtin",
-                    "source_note": proposal.get("note_id"),
-                },
-            )
+        title = field_text(step["title"])
+        actor = field_by(step["title"])
+        added = store.add_steps(
+            intake_id,
+            parent_id,
+            [{"title": title, "minutes": int(step["minutes"])}],
+            by=actor,
         )
+        fresh = added[-1]
+        created.append(fresh)
+        previous = field_text(step.get("source_title"))
+        if previous and previous != title:
+            action = store.record_action(
+                intake_id,
+                f"tasks/{parent_id}/steps/{fresh['id']}",
+                "title",
+                previous,
+                title,
+                BY_HUMAN,
+            )
+            action_id = action["id"]
+    rejected_titles = [field_text(step.get("title")) for step in rejected if field_text(step.get("title"))]
+    for step in rejected:
+        title = field_text(step.get("title"))
+        if not title:
+            continue
+        added = store.add_steps(
+            intake_id,
+            parent_id,
+            [{"title": title, "minutes": int(step.get("minutes") or 0)}],
+            by=field_by(step.get("title"), BY_HUMAN),
+        )
+        fresh = added[-1]
+        store.reject_step(intake_id, parent_id, int(fresh["id"]))
+    task_keys = [task_key, f"task:{parent_id}"]
+    if rejected_titles:
+        for key in task_keys:
+            store.add_rejections(intake_id, key, rejected_titles)
     total = sum(int(step["minutes"]) for step in accepted)
     sprint_days = None
     if total > 0:
         sprint_days = max(1, round_minutes(total, "day") // UNIT_MINUTES["day"])
-    parent_after = store.patch_task(
+    store.patch_task(
         intake_id,
-        int(parent_id),
+        parent_id,
         est_minutes=total,
         minutes=total,
         sprint_days=sprint_days,
-        est_source="agent:seance" if proposal["source"] == "ai" else "builtin",
-    )
-    rejected_titles = [field_text(step.get("title")) for step in rejected if field_text(step.get("title"))]
-    task_keys = [task_key]
-    if type(parent_id) is int:
-        task_id_key = f"task:{int(parent_id)}"
-        if task_id_key not in task_keys:
-            task_keys.append(task_id_key)
-    if rejected_titles:
-        for key in task_keys:
-            store.add_rejections(intake_id, key, rejected_titles)
-    undo = {
-        "delete_task_ids": [int(task["id"]) for task in created],
-        "restore_tasks": [],
-        "remove_rejections": rejected_titles,
-        "task_key": task_key,
-        "task_keys": task_keys,
-    }
-    if created_parent is not None:
-        undo["delete_task_ids"].append(int(created_parent["id"]))
-    elif before_parent is not None:
-        undo["restore_tasks"].append(before_parent)
-    undo["restore_tasks"].extend(before_steps)
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "apply_steps",
-            "intake_id": intake_id,
-            "proposal_id": proposal["proposal_id"],
-            "source": proposal["source"],
-            "task_id": parent_id,
-            "before": {"parent": before_parent, "steps": before_steps},
-            "after": {"parent": parent_after, "steps": created},
-            "undo": undo,
-        }
     )
     store.mark_proposal(str(proposal["proposal_id"]), "applied")
     return {
         "proposal_id": proposal["proposal_id"],
         "status": "applied",
-        "action_id": action["id"],
+        "action_id": action_id,
         "task_id": parent_id,
         "steps": [
             {
                 "id": task["id"],
-                "title": text_field(str(task["title"]), str(task["by"])),
-                "minutes": task["minutes"],
-                "display": express(int(task["minutes"] or 0), resolution)["display"],
+                "title": text_field(str(task["title"]), str(task.get("by") or BY_HUMAN)),
+                "minutes": task.get("minutes") if type(task.get("minutes")) is int else task.get("est_minutes"),
+                "display": express(int(task.get("minutes") or task.get("est_minutes") or 0), resolution)["display"],
             }
             for task in created
         ],
-        "rejected": [text_field(title, BY_USER) for title in rejected_titles],
+        "rejected": [text_field(title, BY_HUMAN) for title in rejected_titles],
         "skipped": [step["key"] for step in skipped],
-        "sprint": _sprint(
-            [{"minutes": total}],
-            store.schedule(intake_id),
-            resolution,
-        ),
+        "sprint": _sprint([{"minutes": total}], store.schedule(intake_id), resolution),
     }
 
 
@@ -398,21 +374,22 @@ def review_fit(store: PlanStore, body: Mapping[str, Any]) -> dict[str, Any]:
     task_key = str(proposal["task_key"])
     created_tasks: list[dict[str, Any]] = []
     created_items: list[dict[str, Any]] = []
+    action_id = None
     for item in accepted:
-        task = store.add_task(
-            intake_id,
-            {
-                "title": field_text(item["title"]),
-                "by": field_by(item["title"]),
-                "type": "work",
-                "est_minutes": item["minutes"],
-                "minutes": item["minutes"],
-                "cost": int(item.get("cost") or 0),
-                "est_source": "agent:seance" if proposal["source"] == "ai" else "builtin",
-                "source_note": proposal.get("note_id"),
-                "goal_id": item.get("goal_id"),
-            },
-        )
+        title = field_text(item["title"])
+        cost = int(item.get("cost") or 0)
+        raw = {
+            "title": title,
+            "by": field_by(item["title"]),
+            "type": "work",
+            "est_minutes": item["minutes"],
+            "minutes": item["minutes"],
+            "source_note": proposal.get("note_id"),
+            "goal_id": item.get("goal_id"),
+        }
+        if cost:
+            raw["cost_items"] = [{"title": title, "amount": cost}]
+        task = store.add_task(intake_id, raw)
         created_tasks.append(task)
         if not item.get("start") or not item.get("end"):
             anchor = str(proposal.get("schedule", {}).get("start") or date.today().isoformat())
@@ -431,109 +408,47 @@ def review_fit(store: PlanStore, body: Mapping[str, Any]) -> dict[str, Any]:
                         "start": item["start"],
                         "end": item["end"],
                         "hours": hours,
-                        "cost": int(item.get("cost") or 0),
                         "source_note": proposal.get("note_id"),
                         "notes": field_text(item.get("reason")),
                     }
                 ],
             )[0]
         )
-    rejected_titles = [field_text(item["title"]) for item in rejected]
+        previous = field_text(item.get("source_title"))
+        if previous and previous != title:
+            action = store.record_action(
+                intake_id,
+                f"tasks/{task['id']}",
+                "title",
+                previous,
+                title,
+                BY_HUMAN,
+            )
+            action_id = action["id"]
+    if any(int(item.get("cost") or 0) for item in accepted):
+        store.import_task_costs(intake_id)
+    rejected_titles = [field_text(item["title"]) for item in rejected if field_text(item.get("title"))]
     if rejected_titles:
         store.add_rejections(intake_id, task_key, rejected_titles)
-    action = store.log_action(
-        {
-            "kind": "llm_action",
-            "name": "apply_fit",
-            "intake_id": intake_id,
-            "proposal_id": proposal["proposal_id"],
-            "source": proposal["source"],
-            "before": {"tasks": [], "plan_items": []},
-            "after": {"tasks": created_tasks, "plan_items": created_items},
-            "undo": {
-                "delete_task_ids": [int(task["id"]) for task in created_tasks],
-                "delete_plan_item_ids": [int(item["id"]) for item in created_items],
-                "restore_tasks": [],
-                "restore_plan_items": [],
-                "remove_rejections": rejected_titles,
-                "task_key": task_key,
-            },
-        }
-    )
     store.mark_proposal(str(proposal["proposal_id"]), "applied")
     return {
         "proposal_id": proposal["proposal_id"],
         "status": "applied",
-        "action_id": action["id"],
+        "action_id": action_id,
         "items": [
             {
                 "task_id": task["id"],
                 "plan_item_id": item["id"],
-                "title": text_field(str(task["title"]), str(task["by"])),
+                "title": text_field(str(task["title"]), str(task.get("by") or BY_HUMAN)),
                 "start": item["start"],
                 "end": item["end"],
-                "minutes": task["minutes"],
-                "display": express(int(task["minutes"] or 0), resolution)["display"],
+                "minutes": task.get("minutes") if type(task.get("minutes")) is int else task.get("est_minutes"),
+                "display": express(int(task.get("minutes") or task.get("est_minutes") or 0), resolution)["display"],
             }
             for task, item in zip(created_tasks, created_items)
         ],
-        "rejected": [text_field(title, BY_USER) for title in rejected_titles],
+        "rejected": [text_field(title, BY_HUMAN) for title in rejected_titles],
         "skipped": [item["key"] for item in skipped],
-    }
-
-
-def undo_action(store: PlanStore, action_id: str) -> dict[str, Any]:
-    action = store.get_action(action_id)
-    if action is None:
-        raise AgentError(f"action {action_id} was not found", http_status=404, code="not_found")
-    if action.get("undone"):
-        raise AgentError(
-            f"action {action_id} is already undone",
-            http_status=409,
-            code="conflict",
-        )
-    recipe = action.get("undo") if isinstance(action.get("undo"), dict) else {}
-    intake_id = str(action.get("intake_id") or "")
-    if not intake_id:
-        raise AgentError("action has no intake_id", http_status=500, code="internal_error")
-    note = recipe.get("restore_note")
-    if isinstance(note, dict) and isinstance(note.get("id"), str):
-        store.set_note_text(
-            intake_id,
-            note["id"],
-            str(note.get("text") or ""),
-            version=int(note.get("version") or 1),
-        )
-    delete_items = [int(item) for item in recipe.get("delete_plan_item_ids") or []]
-    if delete_items:
-        store.delete_plan_items(intake_id, delete_items)
-    delete_tasks = [int(item) for item in recipe.get("delete_task_ids") or []]
-    if delete_tasks:
-        store.delete_tasks(intake_id, delete_tasks)
-    restore_tasks = [item for item in recipe.get("restore_tasks") or [] if isinstance(item, dict)]
-    if restore_tasks:
-        store.upsert_tasks(intake_id, restore_tasks)
-    restore_items = [item for item in recipe.get("restore_plan_items") or [] if isinstance(item, dict)]
-    if restore_items:
-        store.add_plan_items(intake_id, restore_items)
-    titles = [str(item) for item in recipe.get("remove_rejections") or []]
-    task_keys = [str(item) for item in recipe.get("task_keys") or [] if isinstance(item, str)]
-    if isinstance(recipe.get("task_key"), str) and recipe["task_key"] not in task_keys:
-        task_keys.append(recipe["task_key"])
-    if titles:
-        for task_key in task_keys:
-            store.remove_rejections(intake_id, task_key, titles)
-    goal_id = recipe.get("goal_id")
-    linked = [int(item) for item in recipe.get("unlink_task_ids") or []]
-    if linked:
-        for task_id in linked:
-            store.patch_task(intake_id, task_id, goal_id=goal_id, list_id=goal_id)
-    store.mark_action_undone(action_id)
-    return {
-        "action_id": action_id,
-        "status": "undone",
-        "intake_id": intake_id,
-        "name": action.get("name"),
     }
 
 
@@ -543,13 +458,13 @@ def place_tasks(
     schedule: Mapping[str, Any],
     resolution: str,
 ) -> dict[str, Any]:
-    """Lay tasks onto open weekdays. Pure: no clock and no store.
+    """Lay tasks onto open days. Pure: no clock and no store.
 
-    An open day is Monday–Friday and not in ``blocked_dates``. Daily room
-    is ``hours_per_week / 5`` hours, and at least one hour. A task that is
-    longer than a day continues on the next open day. Weekend skipping is
-    an assumption; Peon #3's planner uses working days the same way for
-    planning spans.
+    ``hours_per_week`` is ``free_hours_per_week`` when the caller filled it
+    from the intake. A weekday with no ``week_template`` blocks keeps
+    ``hours_per_week / 5`` (at least one hour). A template block reduces
+    that day to the free minutes inside the waking window. Weekends stay
+    closed unless the template leaves a gap. ``blocked_dates`` stay empty.
     """
 
     start = _plan_start(schedule.get("start"))
@@ -592,7 +507,7 @@ def place_tasks(
             )
             over_budget.append(key)
             continue
-        cursor, used, began, ended, placed = _consume(cursor, used, minutes, daily, blocked)
+        cursor, used, began, ended, placed = _consume(cursor, used, minutes, daily, blocked, schedule)
         if not placed or began is None or ended is None:
             items.append(_unplaced(key, title, minutes, cost, resolution, "No open day in the horizon.", False))
             unscheduled.append(key)
@@ -634,6 +549,7 @@ def _consume(
     minutes: int,
     daily: int,
     blocked: set[str],
+    schedule: Mapping[str, Any],
 ) -> tuple[date, int, date | None, date | None, bool]:
     left = minutes
     began: date | None = None
@@ -641,11 +557,12 @@ def _consume(
     guard = 0
     while left > 0 and guard < 800:
         guard += 1
-        if not _is_open(cursor, blocked):
+        room_today = _day_room(cursor, blocked, daily, schedule)
+        if room_today <= 0:
             cursor += timedelta(days=1)
             used = 0
             continue
-        room = daily - used
+        room = room_today - used
         if room <= 0:
             cursor += timedelta(days=1)
             used = 0
@@ -660,6 +577,61 @@ def _consume(
             cursor += timedelta(days=1)
             used = 0
     return cursor, used, began, ended, left == 0
+
+
+def _day_room(day: date, blocked: set[str], daily: int, schedule: Mapping[str, Any]) -> int:
+    if day.isoformat() in blocked:
+        return 0
+    from core.when_text import weekday_name
+
+    name = weekday_name(day)
+    blocks = (schedule.get("week_template") or {}).get(name) or []
+    if not isinstance(blocks, list):
+        blocks = []
+    waking = schedule.get("waking_window") if isinstance(schedule.get("waking_window"), Mapping) else {}
+    free = _template_free(blocks, waking)
+    if day.weekday() >= 5 and not blocks:
+        return 0
+    if blocks:
+        return free
+    if day.weekday() >= 5:
+        return 0
+    return daily
+
+
+def _template_free(blocks: list[Any], waking: Mapping[str, Any]) -> int:
+    start = _clock(str(waking.get("start") or "07:00"))
+    end = _clock(str(waking.get("end") or "22:00"))
+    if end <= start:
+        return 0
+    spans = []
+    for block in blocks:
+        if not isinstance(block, Mapping):
+            continue
+        left = _clock(str(block.get("start") or ""))
+        right = _clock(str(block.get("end") or ""))
+        left = max(left, start)
+        right = min(right, end)
+        if right > left:
+            spans.append((left, right))
+    spans.sort()
+    occupied = 0
+    cursor = start
+    for left, right in spans:
+        if right <= cursor:
+            continue
+        occupied += right - max(left, cursor)
+        cursor = max(cursor, right)
+    return max(0, (end - start) - occupied)
+
+
+def _clock(value: str) -> int:
+    if len(value) < 4 or ":" not in value:
+        return 0
+    hour, minute = value.split(":", 1)
+    if not hour.isdigit() or not minute[:2].isdigit():
+        return 0
+    return int(hour) * 60 + int(minute[:2])
 
 
 def _is_open(day: date, blocked: set[str]) -> bool:
@@ -848,10 +820,10 @@ def _step(
 def _stamp(fragment: str, user_text: str) -> tuple[dict[str, str], dict[str, str] | None]:
     cleaned = fragment.strip()
     if cleaned and cleaned in user_text:
-        return text_field(cleaned, BY_USER), None
+        return text_field(cleaned, BY_HUMAN), None
     for line in _split_parts(user_text):
         if _norm(line) == _norm(cleaned) and line.strip() != cleaned:
-            return text_field(cleaned, BY_FORMATTED), text_field(line.strip(), BY_USER)
+            return text_field(cleaned, BY_FORMATTED), text_field(line.strip(), BY_HUMAN)
     return text_field(cleaned, BY_WRITTEN), None
 
 
@@ -921,9 +893,9 @@ def _span_end(start: date, minutes: int, schedule: Mapping[str, Any]) -> date:
     guard = 0
     while left > 0 and guard < 800:
         guard += 1
-        if _is_open(day, blocked):
-            take = min(daily, left)
-            left -= take
+        room = _day_room(day, blocked, daily, schedule)
+        if room > 0:
+            left -= min(room, left)
             last = day
         day += timedelta(days=1)
     return last
@@ -1006,7 +978,7 @@ def _parent_task(store: PlanStore, intake_id: str, body: Mapping[str, Any]) -> d
     if not title:
         raise AgentError("title or task_id is required", http_status=400, code="bad_request")
     detail = body.get("detail") if isinstance(body.get("detail"), str) else ""
-    return {"id": None, "title": title, "by": BY_USER, "detail": detail}
+    return {"id": None, "title": title, "by": BY_HUMAN, "detail": detail}
 
 
 def _user_blob(parent: Mapping[str, Any]) -> str:
@@ -1056,7 +1028,7 @@ def _fit_tasks(body: Mapping[str, Any], source_text: str) -> list[dict[str, Any]
             if source_text and (title in source_text or _norm(title) == _norm(source_text)):
                 stamped, source = _stamp(title, source_text)
             else:
-                stamped, source = text_field(title, BY_USER), None
+                stamped, source = text_field(title, BY_HUMAN), None
             rows.append(
                 {
                     "title": stamped,
@@ -1161,7 +1133,7 @@ def _apply_edit(item: dict[str, Any], decision: Mapping[str, Any], resolution: s
             raise AgentError("edited title is empty", http_status=400, code="bad_request")
         if text != field_text(item.get("title")):
             edited["source_title"] = item.get("title")
-            edited["title"] = text_field(text, BY_USER)
+            edited["title"] = text_field(text, BY_HUMAN)
     if "minutes" in decision:
         minutes = decision.get("minutes")
         if type(minutes) is not int or minutes < 0:
@@ -1248,29 +1220,11 @@ def _handle_fit_review(request: Any):
     return _guard(request, lambda store, body, _secret: review_fit(store, body))
 
 
-def _handle_undo(request: Any):
-    secret = optional_key()
-    token = bind_secret(secret)
-    try:
-        action_id = request.params.get("id")
-        if not isinstance(action_id, str) or not action_id.strip():
-            raise AgentError("missing action id", http_status=400, code="bad_request")
-        payload = undo_action(store_from_request(request), action_id)
-        return scrub_data(payload, (secret,))
-    except AgentError as exc:
-        return fail(exc, secret)
-    except Exception as exc:
-        return unexpected(exc, secret)
-    finally:
-        reset_secret(token)
-
-
 __all__ = [
     "AI_FAILED_NOTICE",
     "AI_OFF_NOTICE",
     "API_FIT",
     "API_STEPS",
-    "API_UNDO",
     "ROUTES",
     "place_tasks",
     "propose_fit",
@@ -1278,5 +1232,4 @@ __all__ = [
     "register",
     "review_fit",
     "review_steps",
-    "undo_action",
 ]
