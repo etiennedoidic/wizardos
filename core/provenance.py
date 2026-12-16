@@ -29,6 +29,7 @@ from core.when_text import normalize_title
 
 API_PREFIX = "/api"
 ROUTES: tuple[tuple[str, str], ...] = (
+    ("GET", "/api/llm_actions"),
     ("POST", "/api/llm_actions"),
     ("POST", "/api/llm_actions/{id}/undo"),
     ("POST", "/api/tasks/{task_id}/steps"),
@@ -42,6 +43,7 @@ def register(router: Any) -> None:
     """Mount provenance, undo, and step-rejection routes."""
 
     handlers = {
+        ("GET", "/api/llm_actions"): _handle_list,
         ("POST", "/api/llm_actions"): _handle_record,
         ("POST", "/api/llm_actions/{id}/undo"): _handle_undo,
         ("POST", "/api/tasks/{task_id}/steps"): _handle_add_steps,
@@ -65,6 +67,27 @@ def suggest_steps(task: dict[str, Any], proposed: list[dict[str, Any]]) -> list[
             continue
         kept.append(step)
     return kept
+
+
+def _handle_list(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+    try:
+        target = _query_first(request, "target")
+        intake_id = _query_first(request, "intake_id")
+        limit = _limit(_query_first(request, "limit"))
+        with open_from_request(request) as db:
+            actions = _read_actions(db)
+        newest = sorted(actions, key=lambda item: int(item.get("id") or 0), reverse=True)
+        matched = [item for item in newest if _listed(item, target, intake_id)]
+        page = []
+        for item in matched[:limit]:
+            copy = dict(item)
+            stored = str(item.get("target") or "")
+            owner, _sep, _rest = stored.partition("/")
+            copy["intake_id"] = owner
+            page.append(copy)
+        return {"actions": page, "limit": limit}
+    except DevDBError as exc:
+        return error_body(exc)
 
 
 def _handle_record(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
@@ -186,6 +209,9 @@ def _reject_or_update(request: Any, payload: dict[str, Any], *, reject: bool) ->
     params = getattr(request, "params", None) or {}
     task_id = _positive(str(params.get("task_id", "")), "task")
     step_id = _positive(str(params.get("step_id", "")), "step")
+    editing = any(key in payload for key in ("done", "title", "minutes"))
+    if editing and "base_version" not in payload:
+        raise DevDBError("base_version is required")
     base_version = optional_version(payload)
     with open_from_request(request) as db:
         intake, parent = _task(db, task_id, payload.get("intake_id"))
@@ -207,6 +233,7 @@ def _reject_or_update(request: Any, payload: dict[str, Any], *, reject: bool) ->
             parent["rejected_steps"] = rejected
         elif payload.get("accepted") is True:
             step["accepted"] = True
+        _apply_step_edit(step, payload)
         saved = db.put_intake(str(intake["id"]), intake, intake.get("version"))
     fresh = next(item for item in saved["tasks"] if int(item["id"]) == step_id)
     return {"step": fresh, "rejected_steps": parent.get("rejected_steps") or [], "intake": saved}
@@ -214,6 +241,58 @@ def _reject_or_update(request: Any, payload: dict[str, Any], *, reject: bool) ->
 
 def _wants_reject(payload: dict[str, Any]) -> bool:
     return payload.get("accepted") is False or payload.get("rejected") is True
+
+
+def _apply_step_edit(step: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Apply ``done``, ``title``, and ``minutes``. A title edit is human unless ``by`` is set."""
+
+    if "title" in payload:
+        title = payload.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise DevDBError("title must be a string")
+        step["title"] = title.strip()
+        step["by"] = _actor(payload.get("by")) if "by" in payload else "human"
+    elif "by" in payload:
+        step["by"] = _actor(payload.get("by"))
+    if "minutes" in payload:
+        minutes = payload.get("minutes")
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:
+            raise DevDBError("minutes must be a non-negative integer")
+        step["minutes"] = minutes
+        step["est_minutes"] = minutes
+    if "done" in payload:
+        if type(payload.get("done")) is not bool:
+            raise DevDBError("done must be true or false")
+        step["done"] = payload["done"]
+
+
+def _listed(item: dict[str, Any], target: str | None, intake_id: str | None) -> bool:
+    stored = str(item.get("target") or "")
+    owner, _sep, rest = stored.partition("/")
+    if intake_id is not None and owner != intake_id:
+        return False
+    if target is None:
+        return True
+    return stored == target or rest == target
+
+
+def _limit(value: str | None) -> int:
+    if value is None:
+        return 50
+    if not value.isdigit() or int(value) < 1:
+        raise DevDBError("limit must be a positive integer")
+    return int(value)
+
+
+def _query_first(request: Any, name: str) -> str | None:
+    query = getattr(request, "query", None) or {}
+    values = query.get(name)
+    if isinstance(values, str):
+        values = [values]
+    if not values:
+        return None
+    text = str(values[0]).strip()
+    return text or None
 
 
 def _load(db: DevDB, intake_id: str, base_version: int | None) -> dict[str, Any]:

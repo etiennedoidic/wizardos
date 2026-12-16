@@ -17,10 +17,13 @@ from datetime import date, timedelta
 from typing import Any
 
 from core.devdb import (
+    ConflictError,
     DevDBError,
     NotFoundError,
     error_body,
     open_from_request,
+    optional_version,
+    request_json,
 )
 from core.planner import PlannerError, plan
 from core.when_text import (
@@ -39,6 +42,7 @@ from core.when_text import (
 API_PREFIX = "/api/schedule"
 ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/schedule/day"),
+    ("POST", "/api/schedule/day"),
     ("GET", "/api/schedule/week"),
 )
 _KINDS = {"work", "chore", "workout", "social", "birthday", "other"}
@@ -50,6 +54,7 @@ def register(router: Any) -> None:
 
     handlers = {
         ("GET", "/api/schedule/day"): _handle_day,
+        ("POST", "/api/schedule/day"): _handle_free_day,
         ("GET", "/api/schedule/week"): _handle_week,
     }
     for method, pattern in ROUTES:
@@ -80,6 +85,10 @@ def compile_schedule_fields(
             resolution = compile_resolution(body.get("resolution"), None)
         else:
             resolution = compile_resolution(None, prior.get("resolution"))
+        if "free_days" in body:
+            free_days = _compile_free_days(body.get("free_days"))
+        else:
+            free_days = _compile_free_days(prior.get("free_days") or [])
         free = free_hours_per_week(template, commitments, waking)
     except ValueError as exc:
         raise DevDBError(str(exc)) from exc
@@ -89,6 +98,7 @@ def compile_schedule_fields(
         "waking_window": waking,
         "resolution": resolution,
         "free_hours_per_week": free,
+        "free_days": free_days,
     }
 
 
@@ -164,16 +174,17 @@ def annotate_plan(intake: dict[str, Any], items: list[dict[str, Any]]) -> list[d
 
 
 def build_day(intake: dict[str, Any], day: date, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    rows = items if items is not None else _rows(intake)
+    rows = _defer_free_days(intake, items if items is not None else _rows(intake))
     return {
         "date": day.isoformat(),
         "resolution": intake.get("resolution") or "hour",
+        "free": _is_free(intake, day),
         "blocks": _blocks_for(intake, day, rows),
     }
 
 
 def build_week(intake: dict[str, Any], start: date, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    rows = items if items is not None else _rows(intake)
+    rows = _defer_free_days(intake, items if items is not None else _rows(intake))
     days = [start + timedelta(days=offset) for offset in range(7)]
     resolution = intake.get("resolution") or "hour"
     if resolution in {"week", "month"}:
@@ -190,6 +201,7 @@ def build_week(intake: dict[str, Any], start: date, items: list[dict[str, Any]] 
         "end": days[-1].isoformat(),
         "dates": [day.isoformat() for day in days],
         "resolution": resolution,
+        "free_days": [day.isoformat() for day in days if _is_free(intake, day)],
         "blocks": blocks,
     }
 
@@ -200,6 +212,39 @@ def _handle_day(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
         with open_from_request(request) as db:
             intake = _intake(db, request)
         return build_day(intake, day)
+    except (DevDBError, ValueError) as exc:
+        if isinstance(exc, DevDBError):
+            return error_body(exc)
+        return error_body(DevDBError(str(exc)))
+
+
+def _handle_free_day(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
+    try:
+        payload = request_json(request)
+        day = parse_day(str(payload.get("date") or ""), "date")
+        if type(payload.get("free")) is not bool:
+            raise DevDBError("free must be true or false")
+        intake_id = payload.get("intake_id")
+        if not isinstance(intake_id, str) or not intake_id.strip():
+            raise DevDBError("intake_id is required")
+        base_version = optional_version(payload)
+        with open_from_request(request) as db:
+            intake = db.get_intake(intake_id.strip())
+            if intake is None:
+                raise NotFoundError("intake not found")
+            current = intake.get("version")
+            if base_version is not None and base_version != current:
+                raise ConflictError(
+                    f"base_version {base_version} != current {current}",
+                    base_version=base_version,
+                    version=current,
+                )
+            marked = [item for item in intake.get("free_days") or [] if item != day.isoformat()]
+            if payload["free"]:
+                marked.append(day.isoformat())
+            intake["free_days"] = sorted(marked)
+            saved = db.put_intake(intake_id.strip(), intake, current)
+        return build_day(saved, day)
     except (DevDBError, ValueError) as exc:
         if isinstance(exc, DevDBError):
             return error_body(exc)
@@ -267,6 +312,7 @@ def _rows(intake: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _blocks_for(intake: dict[str, Any], day: date, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     resolution = intake.get("resolution") or "hour"
+    free_day = _is_free(intake, day)
     timed = _occupied(intake, day)
     tasks = {int(task["id"]): task for task in intake.get("tasks") or [] if isinstance(task, dict) and task.get("id") is not None}
     day_items = [item for item in items if _covers(item, day)]
@@ -289,6 +335,10 @@ def _blocks_for(intake: dict[str, Any], day: date, items: list[dict[str, Any]]) 
         for block in timed:
             blocks.append(_fixed_block(block))
     cursor = _gaps(intake, timed) if not coarse else []
+    if free_day:
+        roots = []
+        children = {}
+        blocked = []
     for item in roots:
         task = tasks.get(int(item["task_id"]))
         minutes = int(round(float(item.get("hours") or 0) * 60))
@@ -516,6 +566,7 @@ def _task_block(
 
 
 def _place(intake: dict[str, Any], items: list[dict[str, Any]]) -> dict[tuple[int, str], tuple[str, str]]:
+    items = _defer_free_days(intake, items)
     found: dict[tuple[int, str], tuple[str, str]] = {}
     days: set[date] = set()
     for item in items:
@@ -697,6 +748,57 @@ def _compile_commitments(raw: object, previous: list[dict[str, Any]]) -> list[di
                 "by": actor,
             }
         )
+    return found
+
+
+def _is_free(intake: dict[str, Any], day: date) -> bool:
+    return day.isoformat() in set(intake.get("free_days") or [])
+
+
+def _defer_free_days(intake: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Move task rows that start on a free day onto the next scheduled day.
+
+    Commitments stay on the free day. The row keeps its length. A free day
+    is not a blocked date: blocked dates drop the occurrence, and a free day
+    only keeps tasks out of that calendar day.
+    """
+
+    free = set(intake.get("free_days") or [])
+    if not free:
+        return items
+    deferred = []
+    for item in items:
+        copy = dict(item)
+        try:
+            start = parse_day(str(copy.get("start")), "start")
+            end = parse_day(str(copy.get("end")), "end")
+        except ValueError:
+            deferred.append(copy)
+            continue
+        guard = 0
+        while start.isoformat() in free and guard < 366:
+            start += timedelta(days=1)
+            end += timedelta(days=1)
+            guard += 1
+        copy["start"] = start.isoformat()
+        copy["end"] = end.isoformat()
+        deferred.append(copy)
+    return deferred
+
+
+def _compile_free_days(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)) or not isinstance(value, list):
+        raise ValueError("free_days must be a list")
+    found: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("free_days must be YYYY-MM-DD dates")
+        iso = parse_day(item, "free_days").isoformat()
+        if iso not in found:
+            found.append(iso)
+    found.sort()
     return found
 
 

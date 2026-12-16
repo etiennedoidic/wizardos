@@ -981,6 +981,7 @@ def empty_intake(intake_id: str) -> dict[str, Any]:
         "waking_window": {"start": "07:00", "end": "22:00"},
         "resolution": "hour",
         "free_hours_per_week": None,
+        "free_days": [],
         "answers": [],
         "progress": {
             "answered": 0,
@@ -1623,6 +1624,7 @@ def _task_record(
         "cost_items": _object_list(raw.get("cost_items", []), "cost_items"),
         "refs": _string_list(raw.get("refs", []), "refs"),
         "source_note": source_note,
+        "done": raw.get("done") is True,
         "notes": raw.get("notes") if isinstance(raw.get("notes"), str) else "",
         "category": raw.get("category") if isinstance(raw.get("category"), str) else None,
         "list": raw.get("list") if isinstance(raw.get("list"), str) else None,

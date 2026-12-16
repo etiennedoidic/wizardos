@@ -352,6 +352,16 @@ category's goals, tasks, and the text of each task's source note.
 `POST /api/grimoire/export` with `{"intake_id": "<id>"}` writes them
 again, as does `python3 -m core.devdb export --data DIR`.
 
+`POST /api/grimoire/inbox` is registered once, in `core.grimoire_inbox`.
+After the note is stored, the handler imports `core.scroll_suggest` if
+that module is present and returns
+`core.scroll_suggest.with_suggestions(bundle, text, context)`. `bundle`
+is the stored `{notes, tasks}` response, `text` is the stored note
+text, and `context` is `{intake_id, note_id, notes}`. If the module
+cannot be imported, the response stays `{notes, tasks}`. `WOS_AI=off`
+does not change this call. The suggestion module decides what to do
+when AI is off.
+
 ## Commitments and the week template
 
 The intake may include `commitments` and `week_template`. A commitment
@@ -368,6 +378,8 @@ true. Nothing is guessed.
 `07:00`–`22:00`. `free_hours_per_week` is the waking week minus the
 template and weekly commitments. Planning uses that number instead of
 `hours_per_week` when it is set. Yearly dates do not reduce the week.
+`free_days` is a list of `YYYY-MM-DD` dates the scheduler keeps clear
+of task blocks.
 
 `resolution` is `minute`, `hour`, `day`, `week`, or `month`. The
 default is `hour`. At `week` or `month`, schedule and plan responses
@@ -377,8 +389,14 @@ week or `YYYY-MM`.
 ## Schedule
 
 `GET /api/schedule/day?date=YYYY-MM-DD&intake_id=` returns
-`{date, resolution, blocks}`. `GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
-returns `{start, end, dates, resolution, blocks}`. A block is
+`{date, resolution, free, blocks}`. `free` is true when that date is in
+the intake's `free_days`. `POST /api/schedule/day` with
+`{date, free: true|false, intake_id}` adds or removes that date and
+returns the same day object. A stale `base_version` is HTTP 409 and
+does not write. On a free day the schedule still shows commitments and
+the week template, and task rows move to the next day that is not free.
+`GET /api/schedule/week?start=YYYY-MM-DD&intake_id=`
+returns `{start, end, dates, resolution, free_days, blocks}`. A block is
 `{start, end, title, kind, task_id, steps}`. `steps` is
 `[{id, title, minutes, done, by}]`. Commitments and the template are
 placed first. Task steps fill the free gaps. A wait is `status:
@@ -393,9 +411,20 @@ from the first scheduled step through the goal. Steps keep `kind`,
 `POST /api/llm_actions` with `{intake_id, target, field, after, by}`
 writes the field and stores `{id, at, target, field, before, after, by}`.
 `target` is `tasks/{id}`, `tasks/{id}/steps/{step_id}`, or
-`commitments/{id}`. `POST /api/llm_actions/{id}/undo` restores
+`commitments/{id}`. The stored target is prefixed with the intake id.
+`GET /api/llm_actions?target=&intake_id=&limit=` returns
+`{actions, limit}` newest first. The default limit is 50. `target`
+matches the stored target or the path after the intake id. `intake_id`
+keeps one intake. Each listed action includes `intake_id`.
+`POST /api/llm_actions/{id}/undo` restores
 `before`. If the field is no longer `after`, the response is HTTP 409
 and nothing is written.
+
+`PATCH /api/tasks/{task_id}/steps/{step_id}` accepts any subset of
+`{done, title, minutes}` plus `base_version`. A missing `base_version`
+on those fields is HTTP 400. A stale `base_version` is HTTP 409 and
+does not write. A title change sets `by` to `human` unless the body
+sends `by`. `accepted: false` or `rejected: true` still rejects the step.
 
 `POST /api/tasks/{task_id}/steps` adds steps and skips any whose
 normalized title is on that task's `rejected_steps`.
