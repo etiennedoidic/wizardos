@@ -653,40 +653,113 @@
     });
   }
 
-  function askDecision(item, items) {
-    if (!isPlanning(item)) return;
+  function dialogParts() {
+    var shade = document.getElementById("decide-shade");
     var root = document.getElementById("decide");
+    if (!shade) {
+      shade = document.createElement("div");
+      shade.id = "decide-shade";
+      shade.className = "modal-shade";
+      shade.hidden = true;
+      document.body.appendChild(shade);
+    }
     if (!root) {
       root = document.createElement("div");
       root.id = "decide";
-      root.className = "window";
-      document.body.appendChild(root);
+      shade.appendChild(root);
     }
-    root.hidden = false;
+    root.className = "dialog";
+    root.setAttribute("role", "dialog");
+    root.setAttribute("aria-modal", "true");
+    root.setAttribute("aria-labelledby", "decide-title");
+    if (root.parentNode !== shade) shade.appendChild(root);
+    return { shade: shade, root: root };
+  }
+
+  function focusables(root) {
+    return [].filter.call(root.querySelectorAll("button, textarea, input, select, a"), function (node) {
+      return !node.disabled && node.offsetParent !== null;
+    });
+  }
+
+  function askDecision(item, items) {
+    if (!isPlanning(item)) return;
+    var parts = dialogParts();
+    var shade = parts.shade;
+    var root = parts.root;
+    var previous = document.activeElement;
+    function close() {
+      shade.hidden = true;
+      if (shade._onKey) document.removeEventListener("keydown", shade._onKey, true);
+      if (shade._onFocus) document.removeEventListener("focusin", shade._onFocus, true);
+      shade._onKey = null;
+      shade._onFocus = null;
+      if (previous && previous.focus) previous.focus();
+    }
+    shade._onKey = function (event) {
+      if (shade.hidden) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      var list = focusables(root);
+      if (!list.length) return;
+      var first = list[0];
+      var last = list[list.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    shade._onFocus = function (event) {
+      if (shade.hidden || root.contains(event.target)) return;
+      var list = focusables(root);
+      if (list.length) list[0].focus();
+    };
+    document.addEventListener("keydown", shade._onKey, true);
+    document.addEventListener("focusin", shade._onFocus, true);
     root.replaceChildren();
     var bar = document.createElement("div");
-    bar.className = "window-title";
-    var close = document.createElement("button");
-    close.type = "button";
-    close.className = "close-box";
-    close.setAttribute("aria-label", "Close");
-    close.addEventListener("click", function () { root.hidden = true; });
+    bar.className = "titlebar";
+    var closeBox = document.createElement("button");
+    closeBox.type = "button";
+    closeBox.className = "close-box";
+    closeBox.setAttribute("aria-label", "Close");
+    closeBox.addEventListener("click", close);
     var title = document.createElement("span");
+    title.id = "decide-title";
     title.className = "title-knockout";
-    title.textContent = "What did you decide?";
-    bar.appendChild(close);
+    title.textContent = "Planning done";
+    bar.appendChild(closeBox);
     bar.appendChild(title);
     root.appendChild(bar);
-    var body = document.createElement("div");
-    body.className = "window-body";
-    var label = document.createElement("label");
-    label.textContent = "What did you decide?";
-    var input = document.createElement("input");
-    input.type = "text";
+    var form = document.createElement("form");
+    form.className = "window-body";
+    var prompt = document.createElement("p");
+    prompt.className = "prompt";
+    prompt.textContent = "What did you decide?";
+    var input = document.createElement("textarea");
     input.className = "decision-input";
-    label.appendChild(input);
-    body.appendChild(label);
-    var save = button("save-decision", "Save", function () {
+    input.rows = 3;
+    input.setAttribute("aria-label", "What did you decide?");
+    var actions = document.createElement("div");
+    actions.className = "dialog-actions";
+    var save = button("save-decision is-default", "Save");
+    save.type = "submit";
+    var cancel = button("cancel-decision", "Cancel", close);
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+    form.appendChild(prompt);
+    form.appendChild(input);
+    form.appendChild(actions);
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
       var decision = text(input.value);
       if (!decision) return;
       var taskId = item.task_id != null ? item.task_id : item.id;
@@ -699,15 +772,17 @@
             if (!patched || patched.status < 200 || patched.status >= 300) sampleLine("Edits on this page are not saved.");
           });
         }
-        offerRelated(body, item, items || [], decision);
+        offerRelated(form, item, items || [], decision, close);
       });
     });
-    body.appendChild(save);
-    root.appendChild(body);
+    root.appendChild(form);
+    shade.hidden = false;
     input.focus();
   }
 
-  function offerRelated(body, item, items, decision) {
+  function offerRelated(body, item, items, decision, close) {
+    var old = body.querySelector(".related");
+    if (old) old.remove();
     var related = relatedTasks(item, items);
     var box = document.createElement("fieldset");
     box.className = "related";
@@ -742,15 +817,9 @@
       patches.forEach(function (patch) {
         chain = chain.then(function () { return global.HorlogiumLoad.patchItem(patch.id, patch.fields); });
       });
-      chain.then(function () {
-        var root = document.getElementById("decide");
-        if (root) root.hidden = true;
-      });
+      chain.then(close);
     });
-    var skip = button("skip-decision", "Skip", function () {
-      var root = document.getElementById("decide");
-      if (root) root.hidden = true;
-    });
+    var skip = button("skip-decision", "Skip", close);
     box.appendChild(apply);
     box.appendChild(skip);
     body.appendChild(box);

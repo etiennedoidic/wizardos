@@ -71,7 +71,7 @@
     var grip = document.createElement("button");
     grip.type = "button";
     grip.className = "grip";
-    grip.textContent = "Drag";
+    grip.textContent = "≡";
     grip.setAttribute("aria-label", "Drag " + (item.title || "task"));
     grip.addEventListener("pointerdown", function (event) {
       dragId = String(item.id);
@@ -110,18 +110,21 @@
     hours.min = "0";
     hours.step = "0.5";
     hours.className = "estimate";
-    hours.setAttribute("aria-label", "Hours for " + (item.title || "task"));
+    hours.setAttribute("aria-label", "Estimate hours for " + (item.title || "task"));
     hours.value = item.hours == null ? "" : String(item.hours);
     hours.addEventListener("change", function () {
       save(item, { hours: Number(hours.value) });
     });
-    li.appendChild(hours);
+    var hoursLabel = document.createElement("label");
+    hoursLabel.className = "field";
+    hoursLabel.appendChild(document.createTextNode("Estimate (h)"));
+    hoursLabel.appendChild(hours);
+    li.appendChild(hoursLabel);
     var load = document.createElement("input");
     load.type = "number";
     load.min = "0";
     load.step = "0.5";
     load.className = "workload";
-    load.setAttribute("aria-label", "Workload for " + (item.title || "task"));
     load.value = item.h_per_week == null ? "" : String(item.h_per_week);
     var unit = document.createElement("select");
     unit.className = "workload-unit";
@@ -129,17 +132,28 @@
     ["week", "day"].forEach(function (name) {
       var option = document.createElement("option");
       option.value = name;
-      option.textContent = name === "week" ? "weekly" : "daily";
+      option.textContent = name === "week" ? "per week" : "per day";
       if ((item.workload_unit || "week") === name) option.selected = true;
       unit.appendChild(option);
     });
+    var loadName = document.createElement("span");
+    function loadCaption() {
+      loadName.textContent = unit.value === "day" ? "Hours per day" : "Hours per week";
+      load.setAttribute("aria-label", loadName.textContent + " for " + (item.title || "task"));
+    }
+    loadCaption();
     function commitLoad() {
+      loadCaption();
       save(item, { h_per_week: Number(load.value), workload_unit: unit.value });
     }
     load.addEventListener("change", commitLoad);
     unit.addEventListener("change", commitLoad);
-    li.appendChild(load);
-    li.appendChild(unit);
+    var loadLabel = document.createElement("label");
+    loadLabel.className = "field";
+    loadLabel.appendChild(loadName);
+    loadLabel.appendChild(load);
+    loadLabel.appendChild(unit);
+    li.appendChild(loadLabel);
     if (HorlogiumHome.isPlanning(item)) {
       li.appendChild(icon("Done", function () {
         save(item, { done: true }).then(function () {
@@ -270,9 +284,15 @@
   }
 
   var profileButton = document.getElementById("profile-toggle");
-  if (profileButton) profileButton.addEventListener("click", function () {
-    HorlogiumLoad.toggleProfile();
-  });
+  if (profileButton && profileButton.tagName === "SELECT") {
+    profileButton.addEventListener("change", function () {
+      HorlogiumLoad.setProfile(profileButton.value);
+    });
+  } else if (profileButton) {
+    profileButton.addEventListener("click", function () {
+      HorlogiumLoad.toggleProfile();
+    });
+  }
   HorlogiumLoad.watchLayout();
   HorlogiumLoad.syncProfileButton();
   load();
