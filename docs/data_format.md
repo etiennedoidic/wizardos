@@ -362,6 +362,99 @@ cannot be imported, the response stays `{notes, tasks}`. `WOS_AI=off`
 does not change this call. The suggestion module decides what to do
 when AI is off.
 
+Stored Dump notes are also written under the author-first inbox
+described below.
+
+## Author-first Grimoire
+
+The Grimoire tree lives at `<data>/grimoire/`. The user namespace
+defaults to `etienne` and is set by store init, `WOS_GRIMOIRE_USER`,
+or `<data>/grimoire/.profile/user.md`.
+
+```
+<user>/inbox/                  verbatim user notes
+<user>/projects/<project>/
+<user>/pensieve/decisions/
+<user>/budget/
+<user>/prompts/
+formatted/                     user words, agent layout
+agent/Health|Career|Artwork|Music|Business|Adventure|Personal/
+agent/scarab/prompts/
+agent/pensieve/prompts/
+.profile/
+.agent-profile/                Scarab cost cap and batch config
+.requirements/
+```
+
+Category folders under `agent/` keep that ranking order in
+`config.json` and in `GET /api/grimoire/tree`. Setting notes in the
+dot-folders are Markdown notes. `.agent-profile/` holds `cost_cap`,
+`batch_size`, and `batch_schedule`.
+
+Each note is a Markdown file with a `---grimoire` JSON header. The
+filename is a slug of the title (`my-note-title.md`). A collision
+adds `-2`, `-3`, and so on. `created` and `updated` stay in the
+header. Prior versions are copied to
+`<data>/grimoire/.history/<id>/<version>.md`.
+
+A one-time migration (`author-first-v1`) moves old notes from a flat
+`grimoire/*.md` layout, `grimoire/inbox/`, and intake Dump notes into
+this tree. Intake chapter exports stay at `grimoire/intake/` so
+existing chapter writes keep working, and a copy is stored under
+`formatted/`. Versions, history snapshots, and metadata are kept.
+`<data>/grimoire/.migration.json` records the run. A second run is a
+no-op.
+
+A filed note stores:
+
+```json
+{"text": "Filed as Water the fern in agent/Personal.", "by": "llm_written", "action_id": "3"}
+```
+
+as `scarab_note` in the header and in API responses. The same filing
+is an `llm_action` with `kind` `grimoire_filing` and the before/after
+path, title, content, and split children.
+`POST /api/llm_actions/{id}/undo` restores the original path, title,
+filename, content, and metadata, and removes split children. A second
+undo of that filing is a no-op.
+
+`GET /api/grimoire/tree` returns `{user, categories, directories, notes}`.
+Each note has `id`, `title`, `path`, `folder`, `author_bucket`,
+`scarab_note`, and timestamps. `GET /api/grimoire/notes/{id}` returns
+the full note, including `content` and `versions`.
+
+## Scarab proposals, thread, and batch
+
+`GET /api/scarab/proposals` lists `{id, kind, source_note_id, summary, payload, status, created_at}`.
+`POST /api/scarab/proposals/{id}/accept` applies the proposal:
+
+* `todo` creates a Task Wizard task on the intake (`scarab` unless
+  `WOS_INTAKE_ID` or the payload names another intake) and links
+  `source_note`.
+* `schedule` adds a commitment on that intake.
+* `delete` deletes the note. A batch run never deletes.
+
+`POST /api/scarab/proposals/{id}/dismiss` marks the proposal dismissed
+and writes nothing else.
+
+Sensitive notes (private, sensitive, decision, pensieve, or
+rule-detected secrets) file quietly to `<user>/pensieve/decisions/`
+with `quiet: true` and `notified: false`. No proposal is created.
+
+`GET /api/scarab/thread` returns `{messages}`.
+`POST /api/scarab/thread` with `{"text": "..."}` stores the user
+message and Scarab's reply. `find ...` searches notes.
+`refile ... to ...` and `move ... to ...` refile a note. A request to
+delete creates a proposal.
+
+`POST /api/scarab/run` reads `.agent-profile/` and, when
+`core.scarab.run_batch(store, config)` can be imported, calls that
+hook. Otherwise a rule-based fallback runs, including when
+`WOS_AI=off`. The fallback titles inbox notes, files them with a
+signed `scarab_note`, routes sensitive notes quietly, and creates
+to-do, schedule, or delete proposals. Ambiguous notes post a question
+on the thread.
+
 ## Commitments and the week template
 
 The intake may include `commitments` and `week_template`. A commitment

@@ -19,7 +19,8 @@ static files and every route registered by:
 * plan generate, items, and item patch
 * schedule day, free day, and week
 * provenance, step rejection, and budget
-* grimoire inbox
+* grimoire inbox, author-first tree, and notes
+* scarab proposals, thread, and batch run
 
 A literal path wins over a ``{param}`` path, so ``GET /api/plan/items``
 is the date-range view and not the plan-export file route.
@@ -188,6 +189,7 @@ def register_services(router: Router) -> None:
     """Register every dev API. Plan items are registered before plan export."""
 
     from core.budget_api import register as register_budget
+    from core.grimoire_api import register as register_grimoire
     from core.grimoire_inbox import register as register_inbox
     from core.habit_log import register as register_habit
     from core.intake_api import register as register_intake
@@ -195,6 +197,7 @@ def register_services(router: Router) -> None:
     from core.plan_api import register as register_plan
     from core.plan_export import register as register_export
     from core.provenance import register as register_provenance
+    from core.scarab_api import register as register_scarab
     from core.schedule_api import register as register_schedule
 
     register_intake(router)
@@ -203,6 +206,8 @@ def register_services(router: Router) -> None:
     register_provenance(router)
     register_budget(router)
     register_inbox(router)
+    register_grimoire(router)
+    register_scarab(router)
     register_ledger(router)
     register_habit(router)
     register_export(router)
