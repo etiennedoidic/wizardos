@@ -135,6 +135,10 @@ def _handle_undo(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
             action = _find_action(db, action_id)
             if action is None:
                 raise NotFoundError("llm action not found")
+            if action.get("kind") == "scarab" or str(action.get("target") or "").startswith("scarab/"):
+                from core.scarab import undo_llm_action
+
+                return undo_llm_action(db, action)
             intake_id, target = _split_target(action["target"])
             intake = _load(db, intake_id, None)
             current = _read_field(intake, target, action["field"])
