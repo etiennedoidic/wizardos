@@ -97,6 +97,7 @@ def _handle_post(request: Any) -> tuple[int, dict[str, Any]] | dict[str, Any]:
         payload = request_json(request)
         with open_from_request(request) as db:
             bundle = store_dumps(db, payload)
+            _mirror_inbox(db.data_dir, bundle)
         return (201, _attach_suggestions(bundle, payload))
     except DevDBError as exc:
         return error_body(exc)
@@ -234,6 +235,21 @@ def _dump_items(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             raise DevDBError("text is empty")
         cleaned.append(item)
     return cleaned
+
+
+def _mirror_inbox(data_dir: Any, bundle: Mapping[str, Any]) -> None:
+    """Copy stored Dump notes into ``<user>/inbox/`` as verbatim files."""
+
+    from core.grimoire_store import GrimoireStore
+
+    store = GrimoireStore.open(data_dir)
+    for note in bundle.get("notes") or []:
+        if not isinstance(note, dict):
+            continue
+        text = note.get("text")
+        note_id = note.get("id")
+        if isinstance(text, str) and text.strip() and isinstance(note_id, str):
+            store.write_inbox(text, note_id=note_id, created=note.get("created") if isinstance(note.get("created"), str) else None)
 
 
 def _bundle(notes: list[dict[str, Any]]) -> dict[str, Any]:

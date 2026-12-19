@@ -135,6 +135,8 @@ def _handle_undo(request: Any) -> dict[str, Any] | tuple[int, dict[str, Any]]:
             action = _find_action(db, action_id)
             if action is None:
                 raise NotFoundError("llm action not found")
+            if _is_grimoire_action(action):
+                return _undo_grimoire(db, action)
             intake_id, target = _split_target(action["target"])
             intake = _load(db, intake_id, None)
             current = _read_field(intake, target, action["field"])
@@ -369,6 +371,20 @@ def _owner(intake: dict[str, Any], target: str) -> dict[str, Any] | None:
     return None
 
 
+def append_action(db: DevDB, raw: dict[str, Any]) -> dict[str, Any]:
+    """Append one ledger row. Extra keys such as ``kind`` are kept."""
+
+    return _append_action(db, raw)
+
+
+def read_actions(db: DevDB) -> list[dict[str, Any]]:
+    return _read_actions(db)
+
+
+def write_actions(db: DevDB, actions: list[dict[str, Any]]) -> None:
+    atomic_write_json(db.data_dir / "llm_actions.json", actions)
+
+
 def _append_action(db: DevDB, raw: dict[str, Any]) -> dict[str, Any]:
     actions = _read_actions(db)
     action_id = 1 + max((int(item["id"]) for item in actions), default=0)
@@ -381,9 +397,33 @@ def _append_action(db: DevDB, raw: dict[str, Any]) -> dict[str, Any]:
         "after": raw["after"],
         "by": raw["by"],
     }
+    for key, value in raw.items():
+        if key not in action:
+            action[key] = value
     actions.append(action)
     atomic_write_json(db.data_dir / "llm_actions.json", actions)
     return action
+
+
+def _is_grimoire_action(action: dict[str, Any]) -> bool:
+    if action.get("kind") == "grimoire_filing":
+        return True
+    target = str(action.get("target") or "")
+    return target.startswith("grimoire/")
+
+
+def _undo_grimoire(db: DevDB, action: dict[str, Any]) -> dict[str, Any]:
+    from core.scarab_api import undo_filing
+
+    result = undo_filing(db.data_dir, action)
+    actions = _read_actions(db)
+    for item in actions:
+        if int(item.get("id") or 0) == int(action["id"]):
+            item["undone"] = True
+            action = item
+    write_actions(db, actions)
+    result["action"] = action
+    return result
 
 
 def _find_action(db: DevDB, action_id: int) -> dict[str, Any] | None:
@@ -425,4 +465,4 @@ def _positive(value: str, label: str) -> int:
     return int(value)
 
 
-__all__ = ["API_PREFIX", "ROUTES", "register", "suggest_steps"]
+__all__ = ["API_PREFIX", "ROUTES", "append_action", "read_actions", "register", "suggest_steps", "write_actions"]
