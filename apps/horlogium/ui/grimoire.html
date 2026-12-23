@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Horlogium Grimoire</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var profile = params.get("profile");
+      if (profile !== "phone" && profile !== "eink") profile = "";
+      if (!profile && params.get("mode") === "eink") profile = "eink";
+      var persist = profile !== "";
+      if (!profile) {
+        try { profile = localStorage.getItem("wos.profile") || ""; } catch (err) { profile = ""; }
+      }
+      if (profile === "phone" || profile === "eink") {
+        document.documentElement.setAttribute("data-profile", profile);
+        if (persist) {
+          try { localStorage.setItem("wos.profile", profile); } catch (err) { /* private window */ }
+        }
+      }
+      var layout = params.get("layout");
+      if (layout !== "print" && layout !== "desktop" && layout !== "mobile") {
+        layout = window.matchMedia("(max-width: 800px)").matches ? "mobile" : "desktop";
+      }
+      document.documentElement.setAttribute("data-layout", layout);
+    })();
+  </script>
+  <link rel="stylesheet" href="today.css">
+  <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="skin-system6.css">
+  <link rel="stylesheet" href="grimoire.css">
+  <script src="config.js" defer></script>
+  <script src="load.js" defer></script>
+  <script src="plan.js" defer></script>
+</head>
+<body>
+  <header class="menubar">
+    <span class="menu-mark" aria-hidden="true"></span>
+    <b>Horlogium</b>
+    <span>File</span>
+    <details class="view-menu">
+      <summary>View</summary>
+      <div class="view-panel">
+        <label for="profile-toggle">Display</label>
+        <select id="profile-toggle">
+          <option value="">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="eink">E-ink</option>
+        </select>
+      </div>
+    </details>
+  </header>
+  <main class="sheet window">
+    <div class="titlebar">
+      <button type="button" class="close-box" aria-label="Close"></button>
+      <h1 class="title-knockout">Grimoire</h1>
+    </div>
+    <header class="mast">
+      <p id="sample" class="sample" hidden>Sample data</p>
+      <p id="live" class="live" role="status" aria-live="polite"></p>
+      <p id="status" class="status" role="status">Loading notes…</p>
+      <p id="ai-state" class="ai-state" hidden>AI is off</p>
+      <nav class="tools" aria-label="Horlogium">
+        <a id="day-link" href="today.html">Day</a>
+        <a id="week-link" href="week.html">Week</a>
+        <a id="year-link" href="year.html">Year</a>
+        <a id="review-link" href="review.html">Review</a>
+        <a id="grimoire-link" href="grimoire.html" aria-current="page">Grimoire</a>
+      </nav>
+      <nav class="loop-tabs" aria-label="Note loop">
+        <button type="button" id="tab-notes" aria-pressed="true">Notes</button>
+        <button type="button" id="tab-proposals" aria-pressed="false">Proposals</button>
+        <button type="button" id="tab-thread" aria-pressed="false">Scarab</button>
+        <button type="button" id="run-scarab">Run Scarab now</button>
+      </nav>
+      <nav class="pager" aria-label="Pages">
+        <button type="button" id="page-prev">Previous page</button>
+        <span id="page-label">Page 1</span>
+        <button type="button" id="page-next">Next page</button>
+      </nav>
+    </header>
+    <section id="panel-notes" class="loop-panel" data-page="notes">
+      <div class="grimoire-split">
+        <div id="tree" class="grimoire-tree" aria-label="Note sections"></div>
+        <article id="reader" class="grimoire-reader" aria-live="polite">
+          <p class="quiet">Select a note.</p>
+        </article>
+      </div>
+    </section>
+    <section id="panel-proposals" class="loop-panel" data-page="proposals" hidden>
+      <h2 class="panel-title">Proposals</h2>
+      <p class="quiet">Nothing is filed until you Accept.</p>
+      <ul id="proposal-list" class="proposal-list"></ul>
+    </section>
+    <section id="panel-thread" class="loop-panel" data-page="thread" hidden>
+      <h2 class="panel-title">Scarab</h2>
+      <ol id="thread-list" class="thread-list"></ol>
+      <form id="thread-form" class="thread-form">
+        <label for="thread-input">Ask Scarab to find or refile a note</label>
+        <textarea id="thread-input" rows="3"></textarea>
+        <div class="thread-actions">
+          <button type="submit" id="thread-send" class="is-default">Send</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <div id="confirm-shade" class="modal-shade" hidden>
+    <div id="confirm-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title"></div>
+  </div>
+  <noscript>
+    <p class="noscript">Horlogium needs JavaScript to open the Grimoire.</p>
+  </noscript>
+  <script src="grimoire.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,256 @@
+/* Grimoire note loop. Text sits on white. Stripes stay in the title bar. */
+
+.loop-tabs,
+.thread-actions,
+.proposal-actions,
+.choice-row,
+.scarab-line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.45rem 0.5rem;
+  background: #fff;
+}
+
+.loop-tabs button,
+.thread-form button,
+.proposal-actions button,
+.choice-row button,
+.scarab-line-actions button,
+.note-pick,
+.grimoire-tree button {
+  min-height: 1.7rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid #000;
+  background: #fff;
+  box-shadow: 1px 1px 0 #000;
+  color: #000;
+  font: inherit;
+  font-weight: 700;
+}
+
+.loop-tabs button[aria-pressed="true"] {
+  background: #000;
+  color: #fff;
+}
+
+.loop-panel,
+.grimoire-tree,
+.grimoire-reader,
+.proposal-list,
+.thread-list,
+.thread-form,
+.panel-title,
+.note-section,
+.note-body,
+.note-meta,
+.scarab-line,
+.human-block,
+.agent-block,
+.ai-state {
+  background: #fff;
+  background-image: none;
+}
+
+.panel-title {
+  margin: 0.5rem 0.7rem 0.2rem;
+  font-size: 1.05rem;
+}
+
+.grimoire-split {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) 1fr;
+  gap: 0.6rem;
+  margin: 0.4rem 0.5rem 0.8rem;
+  background: #fff;
+}
+
+.note-section {
+  border: 1px solid #000;
+  margin: 0 0 0.55rem;
+  padding: 0.35rem 0.4rem 0.45rem;
+}
+
+.note-section h2 {
+  margin: 0 0 0.3rem;
+  font-size: 0.95rem;
+}
+
+.note-section ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.note-section li {
+  margin: 0 0 0.25rem;
+}
+
+.note-pick {
+  display: block;
+  width: 100%;
+  text-align: left;
+  box-shadow: none;
+}
+
+.note-pick[aria-current="true"] {
+  outline: 2px solid #000;
+  outline-offset: 1px;
+}
+
+.grimoire-reader {
+  border: 1px solid #000;
+  padding: 0.55rem 0.65rem 0.75rem;
+  min-height: 12rem;
+}
+
+.grimoire-reader h2 {
+  margin: 0 0 0.3rem;
+}
+
+.author-badge,
+.section-badge {
+  display: inline-block;
+  margin: 0 0.35rem 0.35rem 0;
+  padding: 0 0.25rem;
+  border: 1px solid #000;
+  background: #fff;
+  font-size: 0.75rem;
+}
+
+.note-meta {
+  margin: 0.2rem 0 0.5rem;
+  font-size: 0.85rem;
+}
+
+.human-block,
+.agent-block,
+.scarab-line {
+  margin: 0.55rem 0 0;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid #000;
+  background: #fff;
+}
+
+.agent-block,
+.scarab-line {
+  border-style: dashed;
+}
+
+.note-body {
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+}
+
+.proposal-list,
+.thread-list {
+  list-style: none;
+  margin: 0.4rem 0.5rem 0.8rem;
+  padding: 0;
+}
+
+.proposal-list li,
+.thread-list li {
+  border: 1px solid #000;
+  background: #fff;
+  margin: 0 0 0.4rem;
+  padding: 0.45rem 0.5rem;
+}
+
+.thread-list li.role-scarab {
+  border-style: dashed;
+}
+
+.thread-list li.role-user {
+  border-style: solid;
+}
+
+.dest-label {
+  display: inline-block;
+  margin: 0.15rem 0;
+  padding: 0 0.25rem;
+  border: 1px solid #000;
+  background: #fff;
+}
+
+.thread-form {
+  margin: 0.4rem 0.5rem 0.9rem;
+}
+
+.thread-form label {
+  display: block;
+  margin: 0 0 0.25rem;
+  background: #fff;
+}
+
+.thread-form textarea {
+  display: block;
+  width: calc(100% - 0.2rem);
+  min-height: 4.5rem;
+  margin: 0 0 0.45rem;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid #000;
+  background: #fff;
+}
+
+.ai-state {
+  display: inline-block;
+  margin: 0.35rem 0.7rem 0;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid #000;
+}
+
+.ai-state[hidden] {
+  display: none;
+}
+
+html[data-profile="phone"] .grimoire-split,
+html[data-layout="mobile"] .grimoire-split {
+  grid-template-columns: 1fr;
+}
+
+html[data-profile="phone"] .loop-tabs,
+html[data-layout="mobile"] .loop-tabs,
+html[data-profile="phone"] .tools,
+html[data-layout="mobile"] .tools {
+  flex-wrap: wrap;
+}
+
+html[data-profile="phone"] .loop-tabs button,
+html[data-profile="phone"] .thread-form button,
+html[data-profile="phone"] .proposal-actions button,
+html[data-profile="phone"] .choice-row button,
+html[data-profile="phone"] .scarab-line-actions button,
+html[data-profile="phone"] .note-pick,
+html[data-profile="phone"] .tools a,
+html[data-layout="mobile"] .loop-tabs button,
+html[data-layout="mobile"] .note-pick,
+html[data-layout="mobile"] .proposal-actions button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+html[data-profile="eink"] .loop-tabs button,
+html[data-profile="eink"] .note-pick,
+html[data-profile="eink"] .proposal-actions button,
+html[data-profile="eink"] .thread-form button,
+html[data-profile="eink"] .choice-row button,
+html[data-profile="eink"] .scarab-line-actions button {
+  box-shadow: none;
+  background: #fff;
+  color: #000;
+}
+
+html[data-profile="eink"] .loop-tabs button[aria-pressed="true"] {
+  background: #000;
+  color: #fff;
+}
+
+html[data-profile="eink"] .grimoire-split {
+  grid-template-columns: 1fr;
+}
+
+html[data-profile="eink"] .pager {
+  display: flex;
+}

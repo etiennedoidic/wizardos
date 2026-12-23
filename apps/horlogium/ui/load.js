@@ -16,6 +16,10 @@
   var FIXTURE_WEEK = "fixtures/schedule-week.json";
   var FIXTURE_FREE = "fixtures/free-hours.json";
   var FIXTURE_AGENT = "fixtures/agent-changes.json";
+  var FIXTURE_TREE = "fixtures/grimoire-tree.json";
+  var FIXTURE_NOTES = "fixtures/grimoire-notes.json";
+  var FIXTURE_PROPOSALS = "fixtures/scarab-proposals.json";
+  var FIXTURE_THREAD = "fixtures/scarab-thread.json";
   var SAMPLE_LABEL = "Sample data";
   var UNSAVED_LABEL = "Sample data. Edits on this page are not saved.";
   var PROFILE_KEY = "wos.profile";
@@ -347,6 +351,104 @@
     });
   }
 
+  function fixtureJson(path) {
+    return readJsonOk(path).then(function (result) {
+      if (result && result.state === "ok") return result.body;
+      return null;
+    });
+  }
+
+  /* GET /api/grimoire/tree. 404, 503, or a missing body uses the fixture. */
+  function getGrimoireTree() {
+    return readJsonOk(api("/api/grimoire/tree")).then(function (result) {
+      if (result && result.state === "ok" && result.body) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return fixtureJson(FIXTURE_TREE).then(function (body) {
+        return { state: "fallback", body: body || { user: "etienne", notes: [] }, sample: true };
+      });
+    });
+  }
+
+  /* GET /api/grimoire/notes/{id}. */
+  function getGrimoireNote(id) {
+    var url = api("/api/grimoire/notes/" + encodeURIComponent(id));
+    return readJsonOk(url).then(function (result) {
+      if (result && result.state === "ok" && result.body && result.body.id) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return fixtureJson(FIXTURE_NOTES).then(function (body) {
+        var notes = body && body.notes ? body.notes : [];
+        var note = null;
+        if (Array.isArray(notes)) {
+          for (var i = 0; i < notes.length; i += 1) {
+            if (notes[i] && String(notes[i].id) === String(id)) {
+              note = notes[i];
+              break;
+            }
+          }
+        } else if (notes && notes[id]) {
+          note = notes[id];
+        }
+        return { state: "fallback", body: note, sample: true };
+      });
+    });
+  }
+
+  /* GET /api/scarab/proposals. Viewing still works from the fixture. */
+  function getScarabProposals() {
+    return readJsonOk(api("/api/scarab/proposals")).then(function (result) {
+      if (result && result.state === "ok" && result.body) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return fixtureJson(FIXTURE_PROPOSALS).then(function (body) {
+        return { state: "fallback", body: body || { proposals: [] }, sample: true };
+      });
+    });
+  }
+
+  function postProposal(id, action) {
+    var url = api("/api/scarab/proposals/" + encodeURIComponent(id) + "/" + action);
+    return readStatus(url, "POST", {});
+  }
+
+  function postProposalAccept(id) {
+    return postProposal(id, "accept");
+  }
+
+  function postProposalDismiss(id) {
+    return postProposal(id, "dismiss");
+  }
+
+  /* GET /api/scarab/thread. Existing messages stay readable when AI is off. */
+  function getScarabThread() {
+    return readJsonOk(api("/api/scarab/thread")).then(function (result) {
+      if (result && result.state === "ok" && result.body) {
+        return { state: "ok", body: result.body, sample: false };
+      }
+      return fixtureJson(FIXTURE_THREAD).then(function (body) {
+        return { state: "fallback", body: body || { messages: [] }, sample: true };
+      });
+    });
+  }
+
+  function postScarabThread(payload) {
+    return readStatus(api("/api/scarab/thread"), "POST", payload || {});
+  }
+
+  /* GET /api/scarab/run. 404 or 503 (WOS_AI=off) means AI is off. */
+  function probeScarab() {
+    return fetch(api("/api/scarab/run"), { method: "GET", cache: "no-store" }).then(function (res) {
+      return res.status;
+    }, function () {
+      return null;
+    });
+  }
+
+  function postScarabRun() {
+    return readStatus(api("/api/scarab/run"), "POST", {});
+  }
+
   function patchItem(id, fields) {
     var url = api("/api/plan/items/" + encodeURIComponent(id));
     return fetch(url, {
@@ -486,6 +588,10 @@
     FIXTURE_WEEK: FIXTURE_WEEK,
     FIXTURE_FREE: FIXTURE_FREE,
     FIXTURE_AGENT: FIXTURE_AGENT,
+    FIXTURE_TREE: FIXTURE_TREE,
+    FIXTURE_NOTES: FIXTURE_NOTES,
+    FIXTURE_PROPOSALS: FIXTURE_PROPOSALS,
+    FIXTURE_THREAD: FIXTURE_THREAD,
     SAMPLE_LABEL: SAMPLE_LABEL,
     UNSAVED_LABEL: UNSAVED_LABEL,
     PROFILE_KEY: PROFILE_KEY,
@@ -506,6 +612,15 @@
     getAgentChanges: getAgentChanges,
     postUndo: postUndo,
     postDecision: postDecision,
+    getGrimoireTree: getGrimoireTree,
+    getGrimoireNote: getGrimoireNote,
+    getScarabProposals: getScarabProposals,
+    postProposalAccept: postProposalAccept,
+    postProposalDismiss: postProposalDismiss,
+    getScarabThread: getScarabThread,
+    postScarabThread: postScarabThread,
+    probeScarab: probeScarab,
+    postScarabRun: postScarabRun,
     exportPlanId: exportPlanId,
     patchItem: patchItem,
     resolveProfile: resolveProfile,

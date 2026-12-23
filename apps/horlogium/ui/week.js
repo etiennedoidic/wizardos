@@ -42,6 +42,8 @@
       document.getElementById("year-link").href = HorlogiumPlan.pageHref("year.html", dayIsoHome);
       var reviewHome = document.getElementById("review-link");
       if (reviewHome) reviewHome.href = HorlogiumPlan.pageHref("review.html", dayIsoHome);
+      var grimoireHome = document.getElementById("grimoire-link");
+      if (grimoireHome) grimoireHome.href = HorlogiumPlan.pageHref("grimoire.html", dayIsoHome);
       var sampleHome = document.getElementById("sample");
       if (sampleHome && !sampleHome.hidden) return;
       sampleHome.hidden = !session.sample;
@@ -68,6 +70,10 @@
     document.getElementById("day-link").href = HorlogiumPlan.pageHref("today.html", dayIso);
     document.getElementById("week-link").href = HorlogiumPlan.pageHref("week.html", dayIso);
     document.getElementById("year-link").href = HorlogiumPlan.pageHref("year.html", dayIso);
+    var reviewLink = document.getElementById("review-link");
+    var grimoireLink = document.getElementById("grimoire-link");
+    if (reviewLink) reviewLink.href = HorlogiumPlan.pageHref("review.html", dayIso);
+    if (grimoireLink) grimoireLink.href = HorlogiumPlan.pageHref("grimoire.html", dayIso);
   }
 
   function load() {

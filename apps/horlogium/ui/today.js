@@ -250,6 +250,10 @@
     if (dayLink) dayLink.href = HorlogiumPlan.pageHref("today.html", day);
     if (weekLink) weekLink.href = HorlogiumPlan.pageHref("week.html", day);
     yearLink.href = HorlogiumPlan.pageHref("year.html", day);
+    var reviewLink = document.getElementById("review-link");
+    var grimoireLink = document.getElementById("grimoire-link");
+    if (reviewLink) reviewLink.href = HorlogiumPlan.pageHref("review.html", day);
+    if (grimoireLink) grimoireLink.href = HorlogiumPlan.pageHref("grimoire.html", day);
   }
 
   function pageSize() {

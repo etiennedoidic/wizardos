@@ -342,13 +342,48 @@ note is `PATCH` on the plan item's `notes`. Related tasks (same
 Apply sends the note to the checked tasks. Skip and an empty selection
 write nothing.
 
+## Grimoire note loop
+
+`grimoire.html` is the Phase 1 note loop. Day, week, year, and review
+link to it. The browser shows three sections: user notes in `etienne/`,
+`formatted/`, and `agent/`, using note titles. Selecting a note loads
+`GET /api/grimoire/notes/{id}` and draws the title, section, author,
+body, and metadata. Human text has no LLM marker. `scarab_note.text`
+is a signed Scarab line with a quiet `✦ Scarab` marker and Undo
+(`POST /api/llm_actions/{action_id}/undo`). HTTP 409 keeps the line
+and says `Changed elsewhere.`
+
+Proposals come from `GET /api/scarab/proposals`. Each row names the
+destination (Planner or Task Wizard). Accept and Dismiss are
+`POST /api/scarab/proposals/{id}/accept` and `.../dismiss`. Nothing
+is applied without Accept.
+
+The Scarab thread is `GET /api/scarab/thread`. User messages and
+Scarab messages are separate. Unsure filings and delete questions
+need an explicit choice. A delete opens a confirmation dialog.
+Send is `POST /api/scarab/thread` with `{text}`. Run Scarab now is
+`POST /api/scarab/run`, then the tree, proposals, and thread reload.
+
+The live shapes are those on `origin/peon3/grimoire-v2` (`bcd66de`).
+`GET /api/grimoire/tree` is `{user, categories, directories, notes}`.
+A note body is `content` (also `text`). `scarab_note` is
+`{text, by, action_id}`. Proposals use `kind` `todo`, `schedule`, or
+`delete`, `summary`, `source_note_id`, and `status` `pending`. The
+client copies are in `core/note_loop.py`. A 404 or a network failure
+on a GET falls back to `fixtures/grimoire-tree.json`,
+`fixtures/grimoire-notes.json`, `fixtures/scarab-proposals.json`, and
+`fixtures/scarab-thread.json`, and the page shows Sample data. A
+missing Scarab route, or HTTP 503, leaves Run Scarab now and thread
+send disabled with AI is off. Peon #3 still runs Scarab when
+`WOS_AI=off`; `GET /api/scarab/run` is 405 when that route exists.
+
 ## Skin
 
-`skin-system6.css` is the default on the year, week, today, and review
-pages: 1px black rules, a striped title bar, square close boxes, a
-Chicago-like face with no font files, and a 1-bit dither. E-ink drops
-the dither and the offset shadow and stays black and white. Phone tap
-targets stay at least 44px.
+`skin-system6.css` is the default on the year, week, today, review,
+and Grimoire pages: 1px black rules, a striped title bar, square close
+boxes, a Chicago-like face with no font files, and a 1-bit dither.
+E-ink drops the dither and the offset shadow and stays black and
+white. Phone tap targets stay at least 44px.
 
 ## Checks
 

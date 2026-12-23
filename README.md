@@ -48,6 +48,15 @@ not register those routes. If that API is missing, the pages use
 `fixtures/plan.json`, `fixtures/plan.tsv`, and `fixtures/items.json`,
 and say the edits are not saved.
 
+The Grimoire note loop is `apps/horlogium/ui/grimoire.html`. It reads
+Peon #3's `GET /api/grimoire/tree` (`{user, categories, directories,
+notes}`), `GET /api/grimoire/notes/{id}`, `GET /api/scarab/proposals`,
+and `GET /api/scarab/thread`. Horlogium does not register those
+routes. A missing route uses the fixtures in that folder and the page
+shows Sample data. `WOS_AI=off` still leaves browsing, Scarab filing
+lines, undo, and proposals available. If a Scarab route is missing or
+returns 503, Run Scarab now and thread send say AI is off.
+
 The shell profile is `<html data-profile="phone|eink">`, stored at
 `localStorage` key `wos.profile`. `?profile=` overrides it and is saved.
 The old `?mode=eink` is a legacy alias for `data-profile="eink"`.
