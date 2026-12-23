@@ -1,0 +1,65 @@
+{
+  "proposals": [
+    {
+      "id": "1",
+      "kind": "schedule",
+      "source_note_id": "etienne-january-lumber",
+      "summary": "January lumber",
+      "payload": {
+        "title": "January lumber",
+        "note_id": "etienne-january-lumber",
+        "date": "2026-12-15",
+        "when_text": "Co-op delivery window is the morning of 15 December."
+      },
+      "status": "pending",
+      "created_at": "2026-12-18T09:16:00Z",
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "2",
+      "kind": "todo",
+      "source_note_id": "etienne-turn-beds",
+      "summary": "Turn the beds",
+      "payload": {
+        "title": "Turn the beds",
+        "note_id": "etienne-turn-beds",
+        "text": "TODO: turn the beds after the compost load is counted."
+      },
+      "status": "pending",
+      "created_at": "2026-12-18T09:17:00Z",
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "3",
+      "kind": "schedule",
+      "source_note_id": "etienne-pepper-seeds",
+      "summary": "Start pepper seeds",
+      "payload": {
+        "title": "Start pepper seeds",
+        "note_id": "etienne-pepper-seeds",
+        "date": "2027-01-22",
+        "when_text": "Start pepper seeds in the last week of January."
+      },
+      "status": "pending",
+      "created_at": "2026-12-18T09:18:00Z",
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "4",
+      "kind": "delete",
+      "source_note_id": "etienne-pine-scrap",
+      "summary": "Delete note Pine scrap?",
+      "payload": {
+        "note_id": "etienne-pine-scrap",
+        "title": "Pine scrap"
+      },
+      "status": "pending",
+      "created_at": "2026-12-18T09:19:00Z",
+      "quiet": false,
+      "notified": true
+    }
+  ]
+}

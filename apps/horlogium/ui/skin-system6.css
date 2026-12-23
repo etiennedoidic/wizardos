@@ -170,6 +170,22 @@ a {
   margin: 0.45rem 0.5rem;
 }
 
+.loop-tabs button,
+.note-pick,
+.proposal-actions button,
+.scarab-line-actions button,
+.choice-row button,
+.thread-form button {
+  min-height: 1.6rem;
+  padding: 0.15rem 0.45rem;
+  border: var(--s6-rule);
+  background: #fff;
+  box-shadow: var(--s6-shadow);
+  border-radius: 0;
+  color: #000;
+  text-decoration: none;
+}
+
 .sheet .tools a,
 .sheet .tools button {
   min-height: 1.7rem;
@@ -491,6 +507,12 @@ html[data-layout="mobile"] .tools {
 html[data-profile="phone"] .day-tools button,
 html[data-profile="phone"] .tools a,
 html[data-profile="phone"] .tools button,
+html[data-profile="phone"] .loop-tabs button,
+html[data-profile="phone"] .note-pick,
+html[data-profile="phone"] .proposal-actions button,
+html[data-profile="phone"] .scarab-line-actions button,
+html[data-profile="phone"] .choice-row button,
+html[data-profile="phone"] .thread-form button,
 html[data-profile="phone"] .step,
 html[data-profile="phone"] .open-steps,
 html[data-profile="phone"] .nudge,

@@ -1,0 +1,182 @@
+{
+  "user": "etienne",
+  "categories": ["Health", "Career", "Artwork", "Music", "Business", "Adventure", "Personal"],
+  "directories": [
+    "agent",
+    "agent/Personal",
+    "etienne",
+    "etienne/inbox",
+    "etienne/projects",
+    "formatted"
+  ],
+  "notes": [
+    {
+      "id": "etienne-workbench-top",
+      "title": "Workbench top",
+      "path": "etienne/projects/workbench-top.md",
+      "folder": "etienne/projects",
+      "author_bucket": "user",
+      "created": "2026-12-11T08:10:00Z",
+      "updated": "2026-12-18T09:15:00Z",
+      "version": 2,
+      "by": "human",
+      "kind": "note",
+      "category": null,
+      "scarab_note": {
+        "text": "Filed with shop notes. The bench joint is still open, and January lumber waits on this top.",
+        "by": "llm_written",
+        "action_id": "1201"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "etienne-january-lumber",
+      "title": "January lumber",
+      "path": "etienne/inbox/january-lumber.md",
+      "folder": "etienne/inbox",
+      "author_bucket": "user",
+      "created": "2026-12-12T11:00:00Z",
+      "updated": "2026-12-18T09:16:00Z",
+      "version": 1,
+      "by": "human",
+      "kind": "note",
+      "category": null,
+      "scarab_note": {
+        "text": "Unsure filing: this could sit with shop stock or with garden lumber. Left in etienne/inbox until you say.",
+        "by": "llm_written",
+        "action_id": "1202"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "etienne-pepper-seeds",
+      "title": "Start pepper seeds",
+      "path": "etienne/projects/pepper-seeds.md",
+      "folder": "etienne/projects",
+      "author_bucket": "user",
+      "created": "2026-12-13T07:40:00Z",
+      "updated": "2026-12-18T09:17:00Z",
+      "version": 1,
+      "by": "human",
+      "kind": "note",
+      "category": null,
+      "scarab_note": {
+        "text": "Filed with garden notes. Seedlings stay in the cold frame until the beds are turned.",
+        "by": "llm_written",
+        "action_id": "1203"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "etienne-turn-beds",
+      "title": "Turn the beds",
+      "path": "etienne/inbox/turn-the-beds.md",
+      "folder": "etienne/inbox",
+      "author_bucket": "user",
+      "created": "2026-12-13T07:55:00Z",
+      "updated": "2026-12-13T07:55:00Z",
+      "version": 1,
+      "by": "human",
+      "kind": "note",
+      "category": null,
+      "scarab_note": null,
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "etienne-pine-scrap",
+      "title": "Pine scrap",
+      "path": "etienne/inbox/pine-scrap.md",
+      "folder": "etienne/inbox",
+      "author_bucket": "user",
+      "created": "2026-12-14T16:20:00Z",
+      "updated": "2026-12-18T09:18:00Z",
+      "version": 1,
+      "by": "human",
+      "kind": "note",
+      "category": null,
+      "scarab_note": {
+        "text": "Asked whether this scrap note should be deleted. Waiting for an explicit proposal.",
+        "by": "llm_written",
+        "action_id": "1204"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "formatted-workbench-top",
+      "title": "Workbench top",
+      "path": "formatted/workbench-top.md",
+      "folder": "formatted",
+      "author_bucket": "formatted",
+      "created": "2026-12-18T10:00:00Z",
+      "updated": "2026-12-18T10:00:00Z",
+      "version": 1,
+      "by": "llm_formatted",
+      "kind": "chapter",
+      "category": null,
+      "scarab_note": {
+        "text": "Formatted copy of the shop note. Human original stays in etienne/.",
+        "by": "llm_written",
+        "action_id": "1205"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "formatted-pepper-calendar",
+      "title": "Pepper seed calendar",
+      "path": "formatted/pepper-seed-calendar.md",
+      "folder": "formatted",
+      "author_bucket": "formatted",
+      "created": "2026-12-18T10:05:00Z",
+      "updated": "2026-12-18T10:05:00Z",
+      "version": 1,
+      "by": "llm_formatted",
+      "kind": "chapter",
+      "category": null,
+      "scarab_note": null,
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "agent-shop-inventory",
+      "title": "Shop inventory summary",
+      "path": "agent/Personal/shop-inventory.md",
+      "folder": "agent/Personal",
+      "author_bucket": "agent",
+      "created": "2026-12-18T10:10:00Z",
+      "updated": "2026-12-18T10:10:00Z",
+      "version": 1,
+      "by": "llm_written",
+      "kind": "note",
+      "category": "Personal",
+      "scarab_note": {
+        "text": "Agent summary drawn from the shop notes. Not a human original.",
+        "by": "llm_written",
+        "action_id": "1206"
+      },
+      "quiet": false,
+      "notified": true
+    },
+    {
+      "id": "agent-filing-log",
+      "title": "Scarab filing log",
+      "path": "agent/Personal/filing-log.md",
+      "folder": "agent/Personal",
+      "author_bucket": "agent",
+      "created": "2026-12-18T10:12:00Z",
+      "updated": "2026-12-18T10:12:00Z",
+      "version": 1,
+      "by": "llm_written",
+      "kind": "note",
+      "category": "Personal",
+      "scarab_note": null,
+      "quiet": false,
+      "notified": true
+    }
+  ]
+}

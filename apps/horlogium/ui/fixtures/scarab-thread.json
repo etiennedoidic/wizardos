@@ -1,0 +1,38 @@
+{
+  "messages": [
+    {
+      "id": "1",
+      "role": "user",
+      "text": "find workbench",
+      "created_at": "2026-12-18T09:20:00Z"
+    },
+    {
+      "id": "2",
+      "role": "scarab",
+      "text": "Found: Workbench top (etienne-workbench-top)",
+      "created_at": "2026-12-18T09:20:01Z",
+      "matches": [{"id": "etienne-workbench-top", "title": "Workbench top"}]
+    },
+    {
+      "id": "3",
+      "role": "scarab",
+      "text": "Where should I file 'January lumber'? It matches more than one category.",
+      "created_at": "2026-12-18T09:21:00Z",
+      "kind": "question",
+      "note_id": "etienne-january-lumber"
+    },
+    {
+      "id": "4",
+      "role": "scarab",
+      "text": "Delete proposal for Pine scrap. I will not delete it unless you accept.",
+      "created_at": "2026-12-18T09:22:00Z",
+      "proposal": {
+        "id": "4",
+        "kind": "delete",
+        "source_note_id": "etienne-pine-scrap",
+        "summary": "Delete note Pine scrap?",
+        "status": "pending"
+      }
+    }
+  ]
+}

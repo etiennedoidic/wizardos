@@ -225,6 +225,8 @@
     document.getElementById("day-link").href = HorlogiumPlan.pageHref("today.html", day);
     document.getElementById("week-link").href = HorlogiumPlan.pageHref("week.html", day);
     document.getElementById("year-link").href = HorlogiumPlan.pageHref("year.html", day);
+    var grimoireLink = document.getElementById("grimoire-link");
+    if (grimoireLink) grimoireLink.href = HorlogiumPlan.pageHref("grimoire.html", day);
   }
 
   function addDays(iso, count) {
